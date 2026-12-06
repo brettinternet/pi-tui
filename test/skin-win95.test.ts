@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { basename } from "node:path";
 import type { Component } from "@earendil-works/pi-tui";
 import { createTestApp } from "tui";
 import { getClippySprite } from "../src/assets/clippy-sprites.ts";
@@ -136,7 +137,7 @@ describe("Pi 95 Win95 skin", () => {
     expect(app.cell(0, 0).bg).toBe(WIN95.desktopTeal);
 
     const lines = app.screen().join("\n");
-    expect(lines).toContain("My Repo");
+    expect(lines).toContain(basename(store.getState().cwd));
     expect(lines).toContain("Voice.exe");
     expect(lines).toContain("PI.EXE - Coding Agent");
     expect(lines).toContain("Start");
@@ -440,5 +441,79 @@ describe("Pi 95 Win95 skin", () => {
     app.press("down");
     app.press("enter");
     expect(spy.forwardedInput).toEqual(["\x1b[B", "\r"]);
+  });
+
+  test("clicking CWD desktop icon opens Explorer.exe to browse & insert @file; Sessions runs /resume", () => {
+    const cwd = process.cwd();
+    const cwdName = basename(cwd);
+    const store = new AppStore({ skin: "win95", cwd, clippyVisible: false });
+    const { app, spy } = mountWin95(store);
+
+    // 1. Clicking the CWD folder icon opens Explorer.exe
+    const cwdPos = app.find(cwdName);
+    expect(cwdPos).not.toBeNull();
+    if (cwdPos) {
+      app.click(cwdPos.x, cwdPos.y);
+      app.settle();
+    }
+    const explorerScreen = app.screen().join("\n");
+    expect(explorerScreen).toContain(`${cwdName} - Explorer`);
+    expect(explorerScreen).toContain("src/");
+
+    // Click into src/ directory, then click cli.ts to insert @src/cli.ts into PI.EXE
+    const srcPos = app.find("src/");
+    expect(srcPos).not.toBeNull();
+    if (srcPos) {
+      app.click(srcPos.x, srcPos.y);
+      app.settle();
+    }
+    expect(app.screen().join("\n")).toContain("src - Explorer");
+
+    const cliPos = app.find("cli.ts");
+    expect(cliPos).not.toBeNull();
+    if (cliPos) {
+      app.click(cliPos.x, cliPos.y);
+      app.settle();
+    }
+    expect(store.getState().editorText).toContain("@src/cli.ts ");
+
+    // 2. Clicking Sessions desktop icon executes /resume immediately
+    const sessionsPos = app.find("Sessions");
+    expect(sessionsPos).not.toBeNull();
+    if (sessionsPos) {
+      app.click(sessionsPos.x, sessionsPos.y);
+      app.settle();
+    }
+    expect(spy.commands).toContain("/resume");
+  });
+
+  test("clicking Clippy toggles interactive quick-action menu without blocking drag", () => {
+    const store = new AppStore({ skin: "win95", clippyVisible: true });
+    const { app, spy } = mountWin95(store);
+    app.advance(900);
+    app.settle();
+
+    // Find Clippy's body sprite on the right side of the desktop
+    const clippyPos = app.find("▌ █");
+    expect(clippyPos).not.toBeNull();
+    if (clippyPos) {
+      app.click(clippyPos.x, clippyPos.y);
+      app.settle();
+    }
+
+    const menuScreen = app.screen().join("\n");
+    expect(menuScreen).toContain("Need a hand?");
+    expect(menuScreen).toContain("Switch Model");
+    expect(menuScreen).toContain("Resume Session");
+
+    // Clicking a Clippy menu item runs its command and closes the menu
+    const modelItem = app.find("Switch Model");
+    expect(modelItem).not.toBeNull();
+    if (modelItem) {
+      app.click(modelItem.x, modelItem.y);
+      app.settle();
+    }
+    expect(spy.commands).toContain("/model");
+    expect(app.screen().join("\n")).not.toContain("Switch Model");
   });
 });

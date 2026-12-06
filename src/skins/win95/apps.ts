@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import {
   type Canvas,
   type Color,
@@ -307,9 +309,11 @@ export function renderPiExeContent(
       // Fallback to native editorText below
     }
   } else {
-    const val = state.editorText;
+    const val = state.editorText.replace(/\n/g, "↵");
+    const cursorPos = clamp(state.editorCursor, 0, val.length);
     const maxChars = Math.max(1, innerInput.columns - 1);
-    const visibleText = val.length > maxChars ? val.slice(val.length - maxChars) : val;
+    const scrollStart = Math.max(0, cursorPos - maxChars);
+    const visibleText = val.slice(scrollStart, scrollStart + maxChars);
     if (visibleText.length > 0) {
       text(frame, innerInput.x, innerInput.y, visibleText, {
         fg: WIN95.windowText,
@@ -323,7 +327,10 @@ export function renderPiExeContent(
     }
     if (focused && !state.dialog && state.overlays.length === 0 && !state.palette.open) {
       frame.cursor = {
-        x: Math.min(innerInput.x + innerInput.columns - 1, innerInput.x + visibleText.length),
+        x: Math.min(
+          innerInput.x + innerInput.columns - 1,
+          innerInput.x + (cursorPos - scrollStart),
+        ),
         y: innerInput.y,
       };
     }
@@ -745,6 +752,247 @@ export class TaskMgrApp {
         }
       }
     }
+  }
+}
+
+/** Interactive hitboxes inside `Explorer.exe`. */
+export interface ExplorerExeHits {
+  upButton: Rect | null;
+  listRect: Rect;
+  rows: Array<{ index: number; rect: Rect }>;
+}
+
+interface ExplorerEntry {
+  name: string;
+  fullPath: string;
+  isDirectory: boolean;
+  isParent?: boolean;
+}
+
+const EXPLORER_SKIP_NAMES = new Set([".git", "node_modules", ".DS_Store"]);
+
+/**
+ * Stateful `Explorer.exe` file browser rooted at the session's current working directory.
+ * Clicking folders navigates inside; clicking a file inserts `@path` into `PI.EXE`.
+ */
+export class ExplorerExeApp {
+  private rootDir = "";
+  private currentDir = "";
+  private entries: ExplorerEntry[] = [];
+  private selectedIndex = 0;
+  private scrollOffset = 0;
+
+  syncRoot(cwd: string): void {
+    if (!cwd) {
+      return;
+    }
+    if (this.rootDir !== cwd) {
+      this.rootDir = cwd;
+      this.openDirectory(cwd);
+    }
+  }
+
+  getCurrentDir(): string {
+    return this.currentDir || this.rootDir;
+  }
+
+  getTitle(): string {
+    const dir = this.getCurrentDir();
+    const label = basename(dir) || dir || "Explorer";
+    return `${label} - Explorer`;
+  }
+
+  openDirectory(dirPath: string): void {
+    this.currentDir = dirPath;
+    this.selectedIndex = 0;
+    this.scrollOffset = 0;
+    this.entries = [];
+
+    const parent = dirname(dirPath);
+    if (parent && parent !== dirPath) {
+      this.entries.push({
+        name: "..",
+        fullPath: parent,
+        isDirectory: true,
+        isParent: true,
+      });
+    }
+
+    try {
+      const dirents = readdirSync(dirPath, { withFileTypes: true });
+      const dirs: ExplorerEntry[] = [];
+      const files: ExplorerEntry[] = [];
+      for (const entry of dirents) {
+        if (EXPLORER_SKIP_NAMES.has(entry.name)) {
+          continue;
+        }
+        const fullPath = join(dirPath, entry.name);
+        if (entry.isDirectory()) {
+          dirs.push({ name: entry.name, fullPath, isDirectory: true });
+        } else {
+          files.push({ name: entry.name, fullPath, isDirectory: false });
+        }
+      }
+      dirs.sort((a, b) => a.name.localeCompare(b.name));
+      files.sort((a, b) => a.name.localeCompare(b.name));
+      this.entries.push(...dirs, ...files);
+    } catch {
+      // Unreadable directory — leave parent entry only
+    }
+  }
+
+  goUp(): boolean {
+    const dir = this.getCurrentDir();
+    const parent = dirname(dir);
+    if (!parent || parent === dir) {
+      return false;
+    }
+    this.openDirectory(parent);
+    return true;
+  }
+
+  moveSelection(delta: number): void {
+    if (this.entries.length === 0) {
+      return;
+    }
+    this.selectedIndex = clamp(this.selectedIndex + delta, 0, this.entries.length - 1);
+  }
+
+  scrollBy(delta: number): void {
+    if (this.entries.length === 0) {
+      return;
+    }
+    this.scrollOffset = clamp(this.scrollOffset + delta, 0, Math.max(0, this.entries.length - 1));
+  }
+
+  activateIndex(
+    index: number,
+  ): { kind: "navigated" } | { kind: "insertFile"; mention: string } | null {
+    const entry = this.entries[index];
+    if (!entry) {
+      return null;
+    }
+    this.selectedIndex = index;
+    if (entry.isDirectory) {
+      this.openDirectory(entry.fullPath);
+      return { kind: "navigated" };
+    }
+    const base = this.rootDir || this.currentDir;
+    const rel = base ? relative(base, entry.fullPath) : entry.fullPath;
+    const displayPath = rel && !rel.startsWith("..") ? rel : entry.fullPath;
+    return { kind: "insertFile", mention: `@${displayPath}` };
+  }
+
+  activateSelected(): { kind: "navigated" } | { kind: "insertFile"; mention: string } | null {
+    return this.activateIndex(this.selectedIndex);
+  }
+
+  render(frame: Frame, rect: Rect, state: Readonly<AppState>): ExplorerExeHits {
+    this.syncRoot(state.cwd);
+    const empty: ExplorerExeHits = { upButton: null, listRect: rect, rows: [] };
+    if (rect.columns < 18 || rect.rows < 6) {
+      return empty;
+    }
+
+    paint(frame, rect, { fg: WIN95.text, bg: WIN95.face });
+
+    // 1. Address bar + [↑ Up] button
+    const upWidth = 6;
+    const upButton: Rect = {
+      x: rect.x + rect.columns - upWidth - 1,
+      y: rect.y,
+      columns: upWidth,
+      rows: 1,
+    };
+    drawWin95Button(frame, upButton, "↑ Up");
+
+    const addrW = Math.max(6, upButton.x - rect.x - 2);
+    const addrRect: Rect = { x: rect.x + 1, y: rect.y, columns: addrW, rows: 1 };
+    paint(frame, addrRect, { fg: WIN95.windowText, bg: WIN95.windowBg });
+    text(
+      frame,
+      addrRect.x + 1,
+      addrRect.y,
+      truncate(this.getCurrentDir(), Math.max(1, addrRect.columns - 2)),
+      { fg: WIN95.windowText, bg: WIN95.windowBg },
+      addrRect,
+    );
+
+    // 2. Sunken white file listing
+    const listRect: Rect = {
+      x: rect.x + 1,
+      y: rect.y + 1,
+      columns: Math.max(4, rect.columns - 2),
+      rows: Math.max(3, rect.rows - 2),
+    };
+    drawBevelBox(frame, listRect, {
+      sunken: true,
+      fillBg: WIN95.windowBg,
+      fillFg: WIN95.windowText,
+    });
+
+    const innerRows = Math.max(1, listRect.rows - 2);
+    const innerCols = Math.max(1, listRect.columns - 2);
+
+    if (this.selectedIndex < this.scrollOffset) {
+      this.scrollOffset = this.selectedIndex;
+    } else if (this.selectedIndex >= this.scrollOffset + innerRows) {
+      this.scrollOffset = this.selectedIndex - innerRows + 1;
+    }
+    this.scrollOffset = clamp(this.scrollOffset, 0, Math.max(0, this.entries.length - innerRows));
+
+    const rows: Array<{ index: number; rect: Rect }> = [];
+    for (let i = 0; i < innerRows; i++) {
+      const idx = this.scrollOffset + i;
+      const entry = this.entries[idx];
+      if (!entry) {
+        break;
+      }
+      const rowRect: Rect = {
+        x: listRect.x + 1,
+        y: listRect.y + 1 + i,
+        columns: innerCols,
+        rows: 1,
+      };
+      const selected = idx === this.selectedIndex;
+      const fg = selected
+        ? WIN95.selectionFg
+        : entry.isDirectory
+          ? WIN95.userHeading
+          : WIN95.windowText;
+      const bg = selected ? WIN95.selectionBg : WIN95.windowBg;
+      paint(frame, rowRect, { fg, bg });
+
+      const icon = entry.isParent ? "↖" : entry.isDirectory ? "▸" : "·";
+      const suffix = entry.isDirectory && !entry.isParent ? "/" : "";
+      text(
+        frame,
+        rowRect.x + 1,
+        rowRect.y,
+        truncate(`${icon} ${entry.name}${suffix}`, Math.max(1, innerCols - 2)),
+        { fg, bg, bold: selected || entry.isDirectory },
+        rowRect,
+      );
+      rows.push({ index: idx, rect: rowRect });
+    }
+
+    // 3. Bottom status bar
+    const statusY = rect.y + rect.rows - 1;
+    paint(
+      frame,
+      { x: rect.x, y: statusY, columns: rect.columns, rows: 1 },
+      { fg: WIN95.text, bg: WIN95.faceDark },
+    );
+    const count = this.entries.filter((e) => !e.isParent).length;
+    text(
+      frame,
+      rect.x + 1,
+      statusY,
+      truncate(`${count} items · Click file to insert @path`, Math.max(1, rect.columns - 2)),
+      { fg: WIN95.text, bg: WIN95.faceDark },
+    );
+
+    return { upButton, listRect, rows };
   }
 }
 

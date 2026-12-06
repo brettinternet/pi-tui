@@ -204,6 +204,7 @@ export function drawDesktopIcons(
   frame: Frame,
   desktopRect: Rect,
   selectedId: DesktopIconId | null,
+  cwdLabel?: string,
 ): DesktopIconHit[] {
   const hits: DesktopIconHit[] = [];
   const colWidth = 10;
@@ -225,7 +226,8 @@ export function drawDesktopIcons(
     drawSprite(frame, icon.sprite, spriteX, row, desktopRect);
 
     const selected = selectedId === icon.id;
-    const label = truncate(icon.label, colWidth);
+    const rawLabel = icon.id === "repo" && cwdLabel ? cwdLabel : icon.label;
+    const label = truncate(rawLabel, colWidth);
     const labelX = col + Math.floor((colWidth - label.length) / 2);
     if (selected) {
       paint(

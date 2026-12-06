@@ -471,4 +471,87 @@ describe("End-to-end pitui integration", () => {
     app.settle();
     expect(bridge.store.getState().autocomplete.open).toBe(false);
   });
+
+  test("readline prompt traversal (Alt+B/F/Backspace/D, Ctrl+A/E/B/F/U/K/W/Y/T/-/P/N) works in Modern and Win95", async () => {
+    const { app, bridge } = await mountBridge({
+      skin: "modern",
+      userKeybindings: {
+        "app.model.cycleForward": [],
+        "tui.editor.cursorUp": ["up", "ctrl+p"],
+        "tui.editor.cursorDown": ["down", "ctrl+n"],
+      },
+    });
+    app.settle();
+
+    // Type "alpha beta gamma", jump back with Alt+B, forward with Alt+F
+    app.input("alpha beta gamma");
+    expect(bridge.store.getState().editorText).toBe("alpha beta gamma");
+    expect(bridge.store.getState().editorCursor).toBe(16);
+
+    app.press("alt+b");
+    expect(bridge.store.getState().editorCursor).toBe(11);
+    app.press("alt+b");
+    expect(bridge.store.getState().editorCursor).toBe(6);
+    app.press("alt+f");
+    expect(bridge.store.getState().editorCursor).toBe(10);
+
+    // Ctrl+B / Ctrl+F step one char left/right (not hijacked by Modern drawer toggle while editing)
+    app.press("ctrl+b");
+    expect(bridge.store.getState().editorCursor).toBe(9);
+    expect(bridge.store.getState().drawer.open).toBe(false);
+    app.press("ctrl+f");
+    expect(bridge.store.getState().editorCursor).toBe(10);
+
+    // Ctrl+K kills to end of line instead of opening palette when composer has text; Ctrl+Y yanks it back
+    app.press("ctrl+k");
+    expect(bridge.store.getState().palette.open).toBe(false);
+    expect(bridge.store.getState().editorText).toBe("alpha beta");
+    app.press("ctrl+y");
+    expect(bridge.store.getState().editorText).toBe("alpha beta gamma");
+
+    // Alt+D kills forward word; Alt+Backspace deletes previous word; Ctrl+U kills to line start; Ctrl+- undoes
+    app.press("ctrl+a");
+    expect(bridge.store.getState().editorCursor).toBe(0);
+    app.press("alt+d");
+    expect(bridge.store.getState().editorText).toBe(" beta gamma");
+    app.press("ctrl+-");
+    expect(bridge.store.getState().editorText).toBe("alpha beta gamma");
+    app.press("ctrl+e");
+    app.press("alt+backspace");
+    expect(bridge.store.getState().editorText).toBe("alpha beta ");
+    app.press("ctrl+u");
+    expect(bridge.store.getState().editorText).toBe("");
+    app.press("ctrl+-");
+    expect(bridge.store.getState().editorText).toBe("alpha beta ");
+
+    // Submit prompts to seed history, then verify Up/Down & Ctrl+P/Ctrl+N history navigation
+    app.press("enter");
+    expect(bridge.store.getState().editorText).toBe("");
+    app.input("second prompt");
+    app.press("enter");
+
+    app.input("draft");
+    app.press("ctrl+p");
+    expect(bridge.store.getState().editorText).toBe("second prompt");
+    app.press("ctrl+p");
+    expect(bridge.store.getState().editorText).toBe("alpha beta");
+    app.press("ctrl+n");
+    expect(bridge.store.getState().editorText).toBe("second prompt");
+    app.press("ctrl+n");
+    expect(bridge.store.getState().editorText).toBe("draft");
+
+    // Verify full readline traversal works identically inside Win95 PI.EXE
+    bridge.actions.switchSkin("win95");
+    app.advance(CRT_TRANSITION_MS + 50);
+    app.settle();
+    app.press("ctrl+u");
+    app.input("hello world");
+    app.press("alt+b");
+    expect(bridge.store.getState().editorCursor).toBe(6);
+    app.press("ctrl+w");
+    expect(bridge.store.getState().editorText).toBe("world");
+    app.press("ctrl+e");
+    app.press("ctrl+y");
+    expect(bridge.store.getState().editorText).toBe("worldhello ");
+  });
 });

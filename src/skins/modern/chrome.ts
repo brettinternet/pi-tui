@@ -1,7 +1,6 @@
 import { basename } from "node:path";
 import {
   center,
-  createTextEditing,
   drawBox,
   drawMatches,
   drawMeter,
@@ -21,6 +20,7 @@ import {
 } from "tui";
 import { blitAnsiLines } from "../../bridge/ansi-blit.ts";
 import { tuiKeyToRawInput, tuiMouseToPiMouse } from "../../bridge/input-adapter.ts";
+import { ComposerEditor } from "../../runtime/composer-editor.ts";
 import { type AnimatedNumber, createAnimatedNumber, createSpring } from "../../state/motion.ts";
 import type {
   AppState,
@@ -706,18 +706,7 @@ export interface ComposerController {
 
 export function createComposerController(): ComposerController {
   const heightSpring = createSpring(1, { stiffness: 260, damping: 26, precision: 0.01 });
-  const editing = createTextEditing();
-  let cursor = 0;
-  let lastSyncedValue = "";
-
-  function syncCursor(value: string): void {
-    if (value !== lastSyncedValue) {
-      cursor = value.length;
-      lastSyncedValue = value;
-    } else if (cursor > value.length) {
-      cursor = value.length;
-    }
-  }
+  const fallbackEditor = new ComposerEditor();
 
   function getWidgets(
     state: Readonly<AppState>,
@@ -890,7 +879,7 @@ export function createComposerController(): ComposerController {
             rows: inputRect.rows,
           };
 
-          syncCursor(state.editorText);
+          const cursor = Math.max(0, Math.min(state.editorText.length, state.editorCursor));
           const hasText = state.editorText.length > 0;
           const display = hasText ? state.editorText : "Ask anything…  (Ctrl+K commands)";
           const wrapped = wrap(display, fieldRect.columns);
@@ -918,7 +907,9 @@ export function createComposerController(): ComposerController {
               const cursorWrapped = wrap(beforeCursor || " ", fieldRect.columns);
               const totalLines = wrapped.length;
               const startRow = Math.max(0, totalLines - fieldRect.rows);
-              const cursorRow = Math.max(0, cursorWrapped.length - 1);
+              const cursorRow = beforeCursor.endsWith("\n")
+                ? cursorWrapped.length
+                : Math.max(0, cursorWrapped.length - 1);
               const visRow = Math.min(fieldRect.rows - 1, Math.max(0, cursorRow - startRow));
               const lastLineText = beforeCursor.endsWith("\n")
                 ? ""
@@ -953,77 +944,31 @@ export function createComposerController(): ComposerController {
     },
 
     handleKey(key, state, actions) {
-      if (key.event === "release") {
+      if (actions.editComposerKey) {
+        return actions.editComposerKey(key);
+      }
+      const result = fallbackEditor.handleKey(key, state.editorText, state.editorCursor);
+      if (!result.handled) {
         return false;
       }
-      syncCursor(state.editorText);
-      const value = state.editorText;
-
-      if (key.name === "enter" && !key.shift && !key.alt && !key.ctrl) {
-        const trimmed = value.trim();
-        if (trimmed.length > 0) {
-          cursor = 0;
-          lastSyncedValue = "";
-          actions.setEditorText("");
-          if (trimmed.startsWith("/")) {
-            actions.executeCommand(trimmed);
-          } else {
-            actions.submitPrompt(trimmed);
-          }
+      if (result.submitted) {
+        actions.setEditorText("", 0);
+        if (result.submitted.startsWith("/")) {
+          actions.executeCommand(result.submitted);
+        } else {
+          actions.submitPrompt(result.submitted);
         }
         return true;
       }
-
-      if (key.name === "enter" || key.name === "newline" || matchesShortcut(key, "ctrl+j")) {
-        const nextVal = `${value.slice(0, cursor)}\n${value.slice(cursor)}`;
-        cursor += 1;
-        lastSyncedValue = nextVal;
-        actions.setEditorText(nextVal);
-        return true;
-      }
-
-      if (key.name === "paste" && key.text.length > 0) {
-        const normalized = key.text.replace(/\r\n|\r/g, "\n");
-        const nextVal = `${value.slice(0, cursor)}${normalized}${value.slice(cursor)}`;
-        cursor += normalized.length;
-        lastSyncedValue = nextVal;
-        actions.setEditorText(nextVal);
-        return true;
-      }
-
-      // Edit current line with tui's readline-style createTextEditing
-      const lineStart = cursor === 0 ? 0 : value.lastIndexOf("\n", cursor - 1) + 1;
-      const nlAfter = value.indexOf("\n", cursor);
-      const lineEnd = nlAfter < 0 ? value.length : nlAfter;
-
-      if (cursor === lineStart && cursor > 0 && key.name === "backspace" && !key.ctrl && !key.alt) {
-        const nextVal = `${value.slice(0, cursor - 1)}${value.slice(cursor)}`;
-        cursor -= 1;
-        lastSyncedValue = nextVal;
-        actions.setEditorText(nextVal);
-        return true;
-      }
-
-      const next = editing.edit(
-        { value: value.slice(lineStart, lineEnd), cursor: cursor - lineStart },
-        key,
-      );
-      if (next === null) {
-        return false;
-      }
-      const nextVal = `${value.slice(0, lineStart)}${next.value}${value.slice(lineEnd)}`;
-      cursor = lineStart + next.cursor;
-      lastSyncedValue = nextVal;
-      if (nextVal !== value) {
-        actions.setEditorText(nextVal);
+      if (result.textChanged || result.cursorChanged) {
+        actions.setEditorText(result.text, result.cursor);
       }
       return true;
     },
 
     reset() {
       heightSpring.set(1);
-      cursor = 0;
-      lastSyncedValue = "";
+      fallbackEditor.reset();
     },
   };
 }

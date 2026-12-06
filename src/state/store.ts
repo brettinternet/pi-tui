@@ -209,6 +209,7 @@ function createInitialState(initial: Partial<AppState> = {}): AppState {
     footerComponent: null,
     customEditor: null,
     editorText: "",
+    editorCursor: 0,
     title: "pitui",
     clippyVisible: true,
     demoMode: false,
@@ -315,11 +316,22 @@ export class AppStore {
     this.emit();
   }
 
-  setEditorText(text: string): void {
-    if (this.state.editorText === text) {
+  setEditorText(text: string, cursor?: number): void {
+    const nextCursor = Math.max(0, Math.min(text.length, cursor ?? text.length));
+    if (this.state.editorText === text && this.state.editorCursor === nextCursor) {
       return;
     }
     this.state.editorText = text;
+    this.state.editorCursor = nextCursor;
+    this.emit();
+  }
+
+  setEditorCursor(cursor: number): void {
+    const nextCursor = Math.max(0, Math.min(this.state.editorText.length, cursor));
+    if (this.state.editorCursor === nextCursor) {
+      return;
+    }
+    this.state.editorCursor = nextCursor;
     this.emit();
   }
 

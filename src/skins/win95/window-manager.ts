@@ -3,7 +3,7 @@ import { drawWireframeRect, type TitlebarHits } from "./chrome.ts";
 import { clamp, pointInRect } from "./palette.ts";
 
 /** Built-in Win95 application window IDs. */
-export type Win95WindowId = "pi" | "voice" | "taskmgr";
+export type Win95WindowId = "pi" | "voice" | "taskmgr" | "explorer";
 
 /** State of a single managed Win95 window. */
 export interface ManagedWindow {
@@ -109,6 +109,21 @@ export class Win95WindowManager {
       closable: true,
       zIndex: 12,
     });
+
+    this.windows.set("explorer", {
+      id: "explorer",
+      title: "Explorer.exe",
+      icon: "▤",
+      rect: { x: 14, y: 2, columns: 52, rows: 18 },
+      restoreRect: { x: 14, y: 2, columns: 52, rows: 18 },
+      minWidth: 34,
+      minHeight: 12,
+      open: false,
+      minimized: false,
+      maximized: false,
+      closable: true,
+      zIndex: 13,
+    });
   }
 
   /** Ensure default window positions fit the current desktop bounds nicely. */
@@ -163,6 +178,19 @@ export class Win95WindowManager {
         };
         taskmgr.restoreRect = { ...taskmgr.rect };
       }
+
+      const explorer = this.windows.get("explorer");
+      if (explorer) {
+        const w = clamp(52, Math.min(explorer.minWidth, desktop.columns), desktop.columns - 2);
+        const h = clamp(18, Math.min(explorer.minHeight, desktop.rows), desktop.rows - 2);
+        explorer.rect = {
+          x: desktop.x + Math.max(2, Math.min(14, desktop.columns - w - 1)),
+          y: desktop.y + 2,
+          columns: w,
+          rows: h,
+        };
+        explorer.restoreRect = { ...explorer.rect };
+      }
       return;
     }
 
@@ -197,9 +225,16 @@ export class Win95WindowManager {
     return this.windows.get(id);
   }
 
+  setWindowTitle(id: Win95WindowId, title: string): void {
+    const win = this.windows.get(id);
+    if (win) {
+      win.title = title;
+    }
+  }
+
   /** Return all open windows (including minimized) in deterministic taskbar order. */
   getOpenWindows(): ManagedWindow[] {
-    const order: Win95WindowId[] = ["pi", "voice", "taskmgr"];
+    const order: Win95WindowId[] = ["pi", "explorer", "voice", "taskmgr"];
     const result: ManagedWindow[] = [];
     for (const id of order) {
       const win = this.windows.get(id);

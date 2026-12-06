@@ -332,6 +332,7 @@ export interface AppState {
   footerComponent: Component | null;
   customEditor: Component | null;
   editorText: string;
+  editorCursor: number;
   title: string;
   clippyVisible: boolean;
   clippyMessage?: string;
@@ -350,7 +351,8 @@ export interface SkinActions {
   toggleToolsExpanded(): void;
   toggleToolExpanded(toolId: string): void;
   toggleThinkingExpanded(itemId: string): void;
-  setEditorText(text: string): void;
+  setEditorText(text: string, cursor?: number): void;
+  editComposerKey?(key: Key): boolean;
   selectAutocomplete?(index: number): void;
   resolveDialog(value: unknown): void;
   dismissToast(id: string): void;

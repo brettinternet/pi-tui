@@ -204,8 +204,11 @@ export function createModernSkin(): Skin {
         }
       }
 
-      // 6. Global Modern skin shortcuts
-      if (matchesShortcut(key, "ctrl+k")) {
+      // 6. Global Modern skin shortcuts (Ctrl+K & Ctrl+B defer to readline when composer has text)
+      if (
+        matchesShortcut(key, "alt+k") ||
+        (matchesShortcut(key, "ctrl+k") && state.editorText.length === 0)
+      ) {
         actions.openPalette();
         return true;
       }
@@ -213,7 +216,10 @@ export function createModernSkin(): Skin {
         actions.toggleToolsExpanded();
         return true;
       }
-      if (matchesShortcut(key, "alt+i") || matchesShortcut(key, "ctrl+b")) {
+      if (
+        matchesShortcut(key, "alt+i") ||
+        (matchesShortcut(key, "ctrl+b") && state.editorText.length === 0)
+      ) {
         actions.toggleDrawer();
         return true;
       }

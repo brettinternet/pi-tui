@@ -20,12 +20,25 @@ import type { AppState } from "../../state/types.ts";
 import { drawWin95Button } from "./chrome.ts";
 import { clamp, pointInRect, WIN95 } from "./palette.ts";
 
+/** Quick actions available in Clippy's interactive Office 97 speech bubble menu. */
+export type ClippyMenuAction = "model" | "resume" | "live" | "compact" | "modern" | "hide";
+
+const CLIPPY_MENU_OPTIONS: ReadonlyArray<{ id: ClippyMenuAction; label: string }> = [
+  { id: "model", label: "Switch Model" },
+  { id: "resume", label: "Resume Session" },
+  { id: "live", label: "Toggle Live Voice" },
+  { id: "compact", label: "Compact Context" },
+  { id: "modern", label: "Switch to Modern" },
+  { id: "hide", label: "Hide Clippy" },
+];
+
 /** Interactive hitboxes returned by Clippy each frame. */
 export interface ClippyHits {
   spriteRect: Rect | null;
   bubbleRect: Rect | null;
   approveButton: Rect | null;
   denyButton: Rect | null;
+  menuItems: Array<{ id: ClippyMenuAction; rect: Rect }>;
 }
 
 const ENTRANCE_DURATION_MS = 750;
@@ -194,7 +207,14 @@ export class Win95Clippy {
   private initialized = false;
   private activatedAt = 0;
   private userOffset: { x: number; y: number } | null = null;
-  private dragging: { offsetX: number; offsetY: number } | null = null;
+  private dragging: {
+    offsetX: number;
+    offsetY: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null = null;
+  private menuOpen = false;
   private currentPose: ClippyPose = "entrance";
   private currentEyeDir: EyeDirection = "center";
   private currentMessage = "";
@@ -203,12 +223,27 @@ export class Win95Clippy {
     bubbleRect: null,
     approveButton: null,
     denyButton: null,
+    menuItems: [],
   };
 
   /** Reset entrance animation timer (called when Pi 95 skin activates). */
   resetEntrance(time = 0): void {
     this.activatedAt = time;
     this.initialized = false;
+    this.menuOpen = false;
+  }
+
+  isMenuOpen(): boolean {
+    return this.menuOpen;
+  }
+
+  toggleMenu(): boolean {
+    this.menuOpen = !this.menuOpen;
+    return this.menuOpen;
+  }
+
+  closeMenu(): void {
+    this.menuOpen = false;
   }
 
   getPose(): ClippyPose {
@@ -239,13 +274,16 @@ export class Win95Clippy {
     if (!sr) {
       return false;
     }
-    this.dragging = { offsetX: x - sr.x, offsetY: y - sr.y };
+    this.dragging = { offsetX: x - sr.x, offsetY: y - sr.y, startX: x, startY: y, moved: false };
     return true;
   }
 
   updateDrag(x: number, y: number, desktop: Rect): boolean {
     if (!this.dragging) {
       return false;
+    }
+    if (Math.abs(x - this.dragging.startX) > 1 || Math.abs(y - this.dragging.startY) > 1) {
+      this.dragging.moved = true;
     }
     const nx = clamp(
       x - this.dragging.offsetX,
@@ -263,12 +301,13 @@ export class Win95Clippy {
     return true;
   }
 
-  endDrag(): boolean {
+  endDrag(): { dragged: boolean; wasClick: boolean } {
     if (!this.dragging) {
-      return false;
+      return { dragged: false, wasClick: false };
     }
+    const wasClick = !this.dragging.moved;
     this.dragging = null;
-    return true;
+    return { dragged: true, wasClick };
   }
 
   render(frame: Frame, desktop: Rect, state: Readonly<AppState>): ClippyHits {
@@ -278,6 +317,7 @@ export class Win95Clippy {
         bubbleRect: null,
         approveButton: null,
         denyButton: null,
+        menuItems: [],
       };
       return this.lastHits;
     }
@@ -359,12 +399,18 @@ export class Win95Clippy {
     };
 
     // Pale-yellow (#ffffe1) speech bubble positioned above (or to the left of) Clippy
-    const message = resolveBubbleMessage(state, pose);
-    this.currentMessage = message;
     const isConfirm = state.dialog?.kind === "confirm";
-    const bubbleW = clamp(isConfirm ? 38 : 32, 18, Math.max(18, desktop.columns - 4));
-    const wrapped = wrap(message, bubbleW - 4).slice(0, isConfirm ? 3 : 2);
-    const bubbleH = wrapped.length + 2 + (isConfirm ? 2 : 0);
+    const showMenu = this.menuOpen && !isConfirm;
+    const message = showMenu ? "Need a hand? Pick an action:" : resolveBubbleMessage(state, pose);
+    this.currentMessage = message;
+    const bubbleW = clamp(
+      isConfirm ? 38 : showMenu ? 30 : 32,
+      18,
+      Math.max(18, desktop.columns - 4),
+    );
+    const wrapped = wrap(message, bubbleW - 4).slice(0, isConfirm ? 3 : showMenu ? 1 : 2);
+    const menuRows = showMenu ? CLIPPY_MENU_OPTIONS.length : 0;
+    const bubbleH = wrapped.length + 2 + (isConfirm ? 2 : 0) + (showMenu ? menuRows + 1 : 0);
 
     const bx = clamp(
       sx + CLIPPY_SPRITE_SIZE.columns - bubbleW,
@@ -376,6 +422,7 @@ export class Win95Clippy {
 
     let approveButton: Rect | null = null;
     let denyButton: Rect | null = null;
+    const menuItems: Array<{ id: ClippyMenuAction; rect: Rect }> = [];
 
     if (bubbleRect.rows >= 3 && bubbleRect.y + bubbleRect.rows <= desktop.y + desktop.rows) {
       paint(frame, bubbleRect, { fg: WIN95.bubbleText, bg: WIN95.bubbleBg });
@@ -415,7 +462,38 @@ export class Win95Clippy {
         text(frame, x0 + 2, y0 + 1 + i, line, {
           fg: WIN95.bubbleText,
           bg: WIN95.bubbleBg,
+          bold: showMenu,
         });
+      }
+
+      // Interactive Office 97 quick-action menu when Clippy is clicked
+      if (showMenu) {
+        const startY = y0 + 1 + wrapped.length + 1;
+        for (let i = 0; i < CLIPPY_MENU_OPTIONS.length; i++) {
+          const opt = CLIPPY_MENU_OPTIONS[i];
+          const rowY = startY + i;
+          if (!opt || rowY >= y1) {
+            break;
+          }
+          const rowRect: Rect = { x: x0 + 2, y: rowY, columns: bubbleW - 4, rows: 1 };
+          const hovered = pointInRect(frame.pointer.x, frame.pointer.y, rowRect);
+          if (hovered) {
+            paint(frame, rowRect, { fg: WIN95.selectionFg, bg: WIN95.selectionBg });
+          }
+          text(
+            frame,
+            rowRect.x,
+            rowY,
+            truncate(`• ${opt.label}`, rowRect.columns),
+            {
+              fg: hovered ? WIN95.selectionFg : WIN95.userHeading,
+              bg: hovered ? WIN95.selectionBg : WIN95.bubbleBg,
+              bold: hovered,
+            },
+            rowRect,
+          );
+          menuItems.push({ id: opt.id, rect: rowRect });
+        }
       }
 
       // Clickable 3D beveled [ Approve ] and [ Deny ] buttons during confirmation dialogs
@@ -443,7 +521,7 @@ export class Win95Clippy {
       frame.animate();
     }
 
-    this.lastHits = { spriteRect, bubbleRect, approveButton, denyButton };
+    this.lastHits = { spriteRect, bubbleRect, approveButton, denyButton, menuItems };
     return this.lastHits;
   }
 }

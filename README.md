@@ -29,20 +29,20 @@ All standard Pi flags, subcommands (`auth`, `list`, `install`, …), slash comma
 
 ## Controls
 
-Full mouse support works alongside the keyboard: click tool cards, code `Copy` pills, and drawer tabs in Modern, or drag/minimize/maximize windows, click desktop icons, and open `[⊞ Start]` in Pi 95.
+Full mouse support works alongside the keyboard: click tool cards, code `Copy` pills, and drawer tabs in Modern, or drag/minimize/maximize windows, browse CWD via Explorer, click desktop icons or Clippy, and open `[⊞ Start]` in Pi 95.
 
 | Key / Command                 | Action                                                                                        |
 | ----------------------------- | --------------------------------------------------------------------------------------------- |
 | `Alt+S` / `/skin`             | Hot-swap `modern` ↔ `win95`                                                                   |
-| `Ctrl+K`                      | Command palette                                                                               |
+| `Alt+K` / `Ctrl+K` (empty)    | Command palette                                                                               |
 | `/` + `Tab` / `Enter`         | Slash-command & argument autocomplete (Pi, extensions, templates, skills, `@file`)            |
 | `Ctrl+L` / `/live`            | Toggle [`pi-live-codex`](https://www.npmjs.com/package/pi-live-codex) voice (`Space` to mute) |
 | `Ctrl+O`                      | Expand / collapse tool accordions                                                             |
-| `Ctrl+B` / `Alt+I`            | Inspector drawer (Modern)                                                                     |
+| `Alt+I` / `Ctrl+B` (empty)    | Inspector drawer (Modern)                                                                     |
 | `Alt+Tab` / `F10` / `/clippy` | Cycle windows / Start menu / Clippy (Pi 95)                                                   |
 | `Esc` / `Ctrl+C`              | Close overlay, stop voice, abort turn, or quit                                                |
 
-Pi keybindings from `~/.pi/agent/keybindings.json` (model selector, model/thinking cycling, session shortcuts, list navigation) are honored automatically.
+Standard readline prompt editing (`Alt+B`/`F`/`Backspace`/`D`, `Ctrl+A`/`E`/`F`/`B`/`U`/`K`/`W`/`Y`/`T`/`-`, `Up`/`Down`/`Ctrl+P`/`N` history) and `~/.pi/agent/keybindings.json` bindings are honored in both skins.
 
 ## Development
 

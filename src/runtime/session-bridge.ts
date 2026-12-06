@@ -62,6 +62,7 @@ import {
   createAutocompleteController,
   DEMO_MODELS,
 } from "./autocomplete.ts";
+import { ComposerEditor } from "./composer-editor.ts";
 import { createDemoDriver, type DemoDriver } from "./demo-driver.ts";
 import { createPiKeybindings, type PituiKeybindingsManager } from "./keybindings.ts";
 import { createExtensionUIContext, type ManagedExtensionUIContext } from "./ui-context.ts";
@@ -538,6 +539,7 @@ export async function createPiRuntimeBridge(
     getSession: () => currentSession,
     getRuntime: () => runtime,
   });
+  const composerEditor = new ComposerEditor();
 
   const ui = createExtensionUIContext({
     store,
@@ -1063,6 +1065,21 @@ export async function createPiRuntimeBridge(
 
   const openSessionSelector = (): void => {
     if (!currentSession || !runtime) {
+      if (demoMode) {
+        const demoSessions = [
+          "Refactor animation scheduler (today, 14 turns)",
+          "Add Win95 Explorer & Clippy menu (yesterday, 9 turns)",
+          "Optimize Bayer dissolve shader (2 days ago, 6 turns)",
+        ];
+        void ui.select("Resume Session (Demo)", demoSessions).then((selected) => {
+          if (!selected) {
+            return;
+          }
+          store.setSessionInfo({ sessionName: selected.split(" (")[0] });
+          store.pushToast(`Resumed: ${selected.split(" (")[0]}`, "success");
+        });
+        return;
+      }
       store.pushToast("No active Pi session for /resume", "warning");
       return;
     }
@@ -1780,9 +1797,32 @@ export async function createPiRuntimeBridge(
       store.toggleThinkingExpanded(itemId);
     },
 
-    setEditorText(text) {
-      ui.setEditorText(text);
+    setEditorText(text, cursor) {
+      store.setEditorText(text, cursor);
       autocomplete.onEditorTextChange(text);
+    },
+
+    editComposerKey(key) {
+      const st = store.getState();
+      const result = composerEditor.handleKey(key, st.editorText, st.editorCursor);
+      if (!result.handled) {
+        return false;
+      }
+      if (result.submitted) {
+        actions.setEditorText("", 0);
+        if (result.submitted.startsWith("/")) {
+          actions.executeCommand(result.submitted);
+        } else {
+          actions.submitPrompt(result.submitted);
+        }
+        return true;
+      }
+      if (result.textChanged) {
+        actions.setEditorText(result.text, result.cursor);
+      } else if (result.cursorChanged) {
+        store.setEditorCursor(result.cursor);
+      }
+      return true;
     },
 
     selectAutocomplete(index) {
@@ -2040,14 +2080,14 @@ export async function createPiRuntimeBridge(
       return true;
     }
 
-    // 5. Core pitui controls (Ctrl+C, Ctrl+D, Ctrl+K command palette, Alt+S skin swap)
+    // 5. Core pitui controls (Ctrl+C, Ctrl+D on empty, Ctrl+K palette when empty / Alt+K always, Alt+S skin)
     if (key.ctrl && !key.alt && key.name === "char") {
       const base = key.base.toLowerCase();
       if (base === "c") {
         if (currentSession?.isStreaming || state.phase === "streaming" || state.phase === "tool") {
           actions.abort();
         } else if (state.editorText.length > 0) {
-          actions.setEditorText("");
+          actions.setEditorText("", 0);
         } else {
           actions.quit();
         }
@@ -2057,15 +2097,22 @@ export async function createPiRuntimeBridge(
         actions.quit();
         return true;
       }
-      if (base === "k") {
+      if (base === "k" && (!composerActive || state.editorText.length === 0)) {
         actions.openPalette();
         return true;
       }
     }
 
-    if (key.alt && !key.ctrl && key.name === "char" && key.base.toLowerCase() === "s") {
-      actions.switchSkin(state.skin === "modern" ? "win95" : "modern");
-      return true;
+    if (key.alt && !key.ctrl && key.name === "char") {
+      const altBase = key.base.toLowerCase();
+      if (altBase === "s") {
+        actions.switchSkin(state.skin === "modern" ? "win95" : "modern");
+        return true;
+      }
+      if (altBase === "k") {
+        actions.openPalette();
+        return true;
+      }
     }
 
     // 6. Registered extension shortcuts (take precedence over built-in Pi actions, e.g., pi-live-codex Ctrl+L)

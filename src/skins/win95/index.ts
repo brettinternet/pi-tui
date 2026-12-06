@@ -1,9 +1,13 @@
+import { basename } from "node:path";
 import { createSpring, type Key, type Rect, type Spring } from "tui";
 import { tuiKeyToRawInput, tuiMouseToPiMouse } from "../../bridge/input-adapter.ts";
+import { ComposerEditor } from "../../runtime/composer-editor.ts";
 import type { AppState, Skin, SkinActions, SkinRenderContext } from "../../state/types.ts";
 import {
   type AutocompleteDropdownHits,
   type DialogModalHits,
+  ExplorerExeApp,
+  type ExplorerExeHits,
   type OverlayHit,
   type PiExeHits,
   renderAutocompleteDropdown,
@@ -34,7 +38,7 @@ import {
   type TaskbarHits,
   type TaskbarWindowEntry,
 } from "./chrome.ts";
-import { type ClippyHits, Win95Clippy } from "./clippy.ts";
+import { type ClippyHits, type ClippyMenuAction, Win95Clippy } from "./clippy.ts";
 import { pointInRect, WIN95 } from "./palette.ts";
 import { type ManagedWindow, type Win95WindowId, Win95WindowManager } from "./window-manager.ts";
 
@@ -50,18 +54,19 @@ export { type ManagedWindow, type Win95WindowId, Win95WindowManager } from "./wi
 
 const FLYING_FILES_THRESHOLD_MS = 1500;
 const BSOD_FLASH_MS = 1800;
-const DOUBLE_CLICK_MS = 450;
 const IDLE_SCREENSAVER_MS = 45_000;
 
 /**
  * Create the Retro "Pi 95" Windows 95/98 desktop skin with draggable windows,
- * animated Clippy, Voice.exe, TaskMgr.exe, Flying Files, and Disk Defragmenter.
+ * animated Clippy, Voice.exe, TaskMgr.exe, Explorer.exe, Flying Files, and Disk Defragmenter.
  */
 export function createWin95Skin(): Skin {
   const wm = new Win95WindowManager();
   const clippy = new Win95Clippy();
   const voiceApp = new VoiceExeApp();
   const taskMgrApp = new TaskMgrApp();
+  const explorerApp = new ExplorerExeApp();
+  const fallbackEditor = new ComposerEditor();
   const starfield = new DesktopStarfield(48);
 
   // Error shake spring (horizontal cell offset for PI.EXE)
@@ -74,7 +79,6 @@ export function createWin95Skin(): Skin {
   let paletteIndex = 0;
   let screensaverEnabled = false;
   let selectedDesktopIcon: DesktopIconId | null = null;
-  let lastIconClick: { id: DesktopIconId; at: number } | null = null;
   let transcriptScrollFromBottom = 0;
 
   // Transition trackers
@@ -95,6 +99,7 @@ export function createWin95Skin(): Skin {
   let piHits: PiExeHits | null = null;
   let autocompleteHits: AutocompleteDropdownHits | null = null;
   let voiceHits: VoiceExeHits | null = null;
+  let explorerHits: ExplorerExeHits | null = null;
   let clippyHits: ClippyHits | null = null;
   let dialogHits: DialogModalHits | null = null;
   let overlayHits: OverlayHit[] = [];
@@ -106,10 +111,16 @@ export function createWin95Skin(): Skin {
     bsodMessage = message || "An unexpected error occurred in PI.EXE";
   }
 
-  function activateDesktopIcon(id: DesktopIconId, actions: SkinActions): void {
+  function activateDesktopIcon(
+    id: DesktopIconId,
+    state: Readonly<AppState>,
+    actions: SkinActions,
+  ): void {
     switch (id) {
       case "repo":
-        wm.focusWindow("pi", true);
+        explorerApp.syncRoot(state.cwd);
+        wm.setWindowTitle("explorer", explorerApp.getTitle());
+        wm.focusWindow("explorer", true);
         break;
       case "sessions":
         actions.executeCommand("/resume");
@@ -122,6 +133,46 @@ export function createWin95Skin(): Skin {
         break;
       case "recycle":
         actions.executeCommand("/compact");
+        break;
+    }
+  }
+
+  function insertMentionIntoComposer(
+    mention: string,
+    state: Readonly<AppState>,
+    actions: SkinActions,
+  ): void {
+    const cur = state.editorText;
+    const spacer = cur.length > 0 && !/\s$/.test(cur) ? " " : "";
+    const next = `${cur}${spacer}${mention} `;
+    actions.setEditorText(next, next.length);
+    wm.focusWindow("pi", false);
+  }
+
+  function activateClippyMenuAction(actionId: ClippyMenuAction, actions: SkinActions): void {
+    clippy.closeMenu();
+    switch (actionId) {
+      case "model":
+        actions.executeCommand("/model");
+        break;
+      case "resume":
+        actions.executeCommand("/resume");
+        break;
+      case "live":
+        actions.executeCommand("/live");
+        break;
+      case "compact":
+        actions.executeCommand("/compact");
+        break;
+      case "modern":
+        actions.switchSkin("modern");
+        break;
+      case "hide":
+        if (actions.toggleClippy) {
+          actions.toggleClippy();
+        } else {
+          actions.executeCommand("/clippy");
+        }
         break;
     }
   }
@@ -257,6 +308,10 @@ export function createWin95Skin(): Skin {
       case "taskmgr":
         taskMgrApp.render(frame, contentRect, state);
         break;
+      case "explorer":
+        wm.setWindowTitle("explorer", explorerApp.getTitle());
+        explorerHits = explorerApp.render(frame, contentRect, state);
+        break;
     }
   }
 
@@ -281,7 +336,11 @@ export function createWin95Skin(): Skin {
     }
 
     if (action === "release") {
-      if (clippy.endDrag()) {
+      const clippyRelease = clippy.endDrag();
+      if (clippyRelease.dragged) {
+        if (clippyRelease.wasClick && state.dialog?.kind !== "confirm") {
+          clippy.toggleMenu();
+        }
         return true;
       }
       if (wm.endDrag()) {
@@ -294,8 +353,12 @@ export function createWin95Skin(): Skin {
       return false;
     }
 
-    // 2. Wheel scrolling on PI.EXE transcript
+    // 2. Wheel scrolling on PI.EXE transcript or Explorer.exe file list
     if (action === "scroll-up" || action === "scroll-down") {
+      if (explorerHits && pointInRect(x, y, explorerHits.listRect)) {
+        explorerApp.scrollBy(action === "scroll-up" ? -3 : 3);
+        return true;
+      }
       if (piHits && pointInRect(x, y, piHits.transcriptRect)) {
         const delta = action === "scroll-up" ? 3 : -3;
         transcriptScrollFromBottom = Math.max(0, transcriptScrollFromBottom + delta);
@@ -323,7 +386,7 @@ export function createWin95Skin(): Skin {
       }
     }
 
-    // 4. Clippy confirm buttons & Clippy sprite dragging
+    // 4. Clippy confirm buttons, interactive quick-action menu & sprite drag/click
     if (clippyHits) {
       if (state.dialog?.kind === "confirm") {
         if (pointInRect(x, y, clippyHits.approveButton)) {
@@ -335,8 +398,17 @@ export function createWin95Skin(): Skin {
           return true;
         }
       }
+      for (const item of clippyHits.menuItems) {
+        if (pointInRect(x, y, item.rect)) {
+          activateClippyMenuAction(item.id, actions);
+          return true;
+        }
+      }
       if (clippy.startDrag(x, y)) {
         return true;
+      }
+      if (clippy.isMenuOpen() && !pointInRect(x, y, clippyHits.bubbleRect)) {
+        clippy.closeMenu();
       }
     }
 
@@ -488,27 +560,34 @@ export function createWin95Skin(): Skin {
               return true;
             }
           }
+          if (winHit.id === "explorer" && explorerHits) {
+            if (pointInRect(x, y, explorerHits.upButton)) {
+              explorerApp.goUp();
+              wm.setWindowTitle("explorer", explorerApp.getTitle());
+              return true;
+            }
+            for (const row of explorerHits.rows) {
+              if (pointInRect(x, y, row.rect)) {
+                const outcome = explorerApp.activateIndex(row.index);
+                if (outcome?.kind === "navigated") {
+                  wm.setWindowTitle("explorer", explorerApp.getTitle());
+                } else if (outcome?.kind === "insertFile") {
+                  insertMentionIntoComposer(outcome.mention, state, actions);
+                }
+                return true;
+              }
+            }
+          }
           return true;
         }
       }
     }
 
-    // 9. Desktop icons (single click selects, double click opens)
+    // 9. Desktop icons (single click highlights & opens immediately for crisp TUI ergonomics)
     for (const icon of desktopIconHits) {
       if (pointInRect(x, y, icon.rect)) {
-        const now = Date.now();
-        if (
-          lastIconClick &&
-          lastIconClick.id === icon.id &&
-          now - lastIconClick.at <= DOUBLE_CLICK_MS
-        ) {
-          lastIconClick = null;
-          selectedDesktopIcon = icon.id;
-          activateDesktopIcon(icon.id, actions);
-        } else {
-          selectedDesktopIcon = icon.id;
-          lastIconClick = { id: icon.id, at: now };
-        }
+        selectedDesktopIcon = icon.id;
+        activateDesktopIcon(icon.id, state, actions);
         return true;
       }
     }
@@ -584,8 +663,9 @@ export function createWin95Skin(): Skin {
         screensaverEnabled || idleAutoScreensaver,
       );
 
-      // 2. Left-column clickable desktop icons
-      desktopIconHits = drawDesktopIcons(frame, desktopRect, selectedDesktopIcon);
+      // 2. Left-column clickable desktop icons (top folder shows CWD name)
+      const cwdIconLabel = basename(state.cwd) || "CWD";
+      desktopIconHits = drawDesktopIcons(frame, desktopRect, selectedDesktopIcon, cwdIconLabel);
 
       // 3. Visible windows sorted back-to-front by zIndex
       const shakeOffsetX = Math.round(shakeSpring.update(frame));
@@ -594,6 +674,7 @@ export function createWin95Skin(): Skin {
 
       piHits = null;
       voiceHits = null;
+      explorerHits = null;
       for (const win of visibleWindows) {
         renderWindowFrame(ctx, win, desktopRect, activeWin?.id === win.id, shakeOffsetX);
       }
@@ -653,7 +734,14 @@ export function createWin95Skin(): Skin {
       // 10. Pinned bottom Taskbar
       const openWinEntries: TaskbarWindowEntry[] = wm.getOpenWindows().map((w) => ({
         id: w.id,
-        title: w.id === "pi" ? "PI.EXE" : w.id === "voice" ? "Voice.exe" : "TaskMgr.exe",
+        title:
+          w.id === "pi"
+            ? "PI.EXE"
+            : w.id === "voice"
+              ? "Voice.exe"
+              : w.id === "explorer"
+                ? "Explorer"
+                : "TaskMgr.exe",
         icon: w.icon,
         minimized: w.minimized,
         active: activeWin?.id === w.id,
@@ -691,10 +779,19 @@ export function createWin95Skin(): Skin {
         return true;
       }
 
-      // Ctrl+K opens command palette
-      if (key.ctrl && key.base === "k") {
+      // Alt+K always opens command palette; Ctrl+K opens palette when composer is empty
+      if (
+        (key.alt && key.base === "k") ||
+        (key.ctrl && key.base === "k" && state.editorText.length === 0)
+      ) {
         startMenuOpen = false;
+        clippy.closeMenu();
         actions.openPalette();
+        return true;
+      }
+
+      if (key.name === "escape" && clippy.isMenuOpen()) {
+        clippy.closeMenu();
         return true;
       }
 
@@ -813,14 +910,7 @@ export function createWin95Skin(): Skin {
         return false;
       }
 
-      // 4. Desktop icon Enter activation when selected
-      if (selectedDesktopIcon && key.name === "enter") {
-        activateDesktopIcon(selectedDesktopIcon, actions);
-        selectedDesktopIcon = null;
-        return true;
-      }
-
-      // 5. Bridged customEditor forwarding when PI.EXE is active
+      // 4. Bridged customEditor forwarding when PI.EXE is active
       const activeWin = wm.getActiveWindow();
       if (activeWin?.id === "pi" && state.customEditor) {
         const raw = tuiKeyToRawInput(key);
@@ -830,7 +920,39 @@ export function createWin95Skin(): Skin {
         }
       }
 
-      // 6. PI.EXE composer & transcript navigation
+      // 5b. Explorer.exe keyboard navigation
+      if (activeWin?.id === "explorer") {
+        if (key.name === "escape") {
+          wm.closeWindow("explorer");
+          wm.focusWindow("pi", false);
+          return true;
+        }
+        if (key.name === "up" || (key.ctrl && key.base === "p")) {
+          explorerApp.moveSelection(-1);
+          return true;
+        }
+        if (key.name === "down" || (key.ctrl && key.base === "n")) {
+          explorerApp.moveSelection(1);
+          return true;
+        }
+        if (key.name === "backspace") {
+          explorerApp.goUp();
+          wm.setWindowTitle("explorer", explorerApp.getTitle());
+          return true;
+        }
+        if (key.name === "enter") {
+          const outcome = explorerApp.activateSelected();
+          if (outcome?.kind === "navigated") {
+            wm.setWindowTitle("explorer", explorerApp.getTitle());
+          } else if (outcome?.kind === "insertFile") {
+            insertMentionIntoComposer(outcome.mention, state, actions);
+          }
+          return true;
+        }
+        return false;
+      }
+
+      // 6. PI.EXE composer (shared full readline editing) & transcript navigation
       if (activeWin?.id === "pi") {
         if (key.name === "pageup") {
           transcriptScrollFromBottom += 6;
@@ -849,31 +971,24 @@ export function createWin95Skin(): Skin {
           }
           return false;
         }
-        if (key.name === "enter" && !key.shift) {
-          const trimmed = state.editorText.trim();
-          if (trimmed.length > 0) {
-            actions.setEditorText("");
-            transcriptScrollFromBottom = 0;
-            if (trimmed.startsWith("/")) {
-              actions.executeCommand(trimmed);
+        if (key.name === "enter" && !key.shift && !key.alt && !key.ctrl) {
+          transcriptScrollFromBottom = 0;
+        }
+        if (actions.editComposerKey) {
+          return actions.editComposerKey(key);
+        }
+        const res = fallbackEditor.handleKey(key, state.editorText, state.editorCursor);
+        if (res.handled) {
+          if (res.submitted) {
+            actions.setEditorText("", 0);
+            if (res.submitted.startsWith("/")) {
+              actions.executeCommand(res.submitted);
             } else {
-              actions.submitPrompt(trimmed);
+              actions.submitPrompt(res.submitted);
             }
+          } else if (res.textChanged || res.cursorChanged) {
+            actions.setEditorText(res.text, res.cursor);
           }
-          return true;
-        }
-        if (key.name === "backspace") {
-          if (state.editorText.length > 0) {
-            actions.setEditorText(state.editorText.slice(0, -1));
-          }
-          return true;
-        }
-        if (key.name === "paste" && key.text.length > 0) {
-          actions.setEditorText(state.editorText + key.text);
-          return true;
-        }
-        if (key.name === "char" && !key.ctrl && !key.alt && key.text.length > 0) {
-          actions.setEditorText(state.editorText + key.text);
           return true;
         }
       }
