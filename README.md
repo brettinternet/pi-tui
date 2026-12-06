@@ -14,6 +14,8 @@ Animated terminal UI for [Pi](https://github.com/earendil-works/pi) built with [
 
 ## Install & Run
 
+Install via [`mise`](https://mise.jdx.dev) or download a standalone binary (`darwin`/`linux`, `arm64`/`amd64`) from [GitHub Releases](https://github.com/brettinternet/pitui/releases) — Pi is bundled and shares your `~/.pi` config, sessions, and extensions (`pitui auth` to sign in).
+
 ```sh
 mise use -g github:brettinternet/pitui
 pitui install npm:pi-live-codex               # Optional: live voice (github.com/brettinternet/pi-extensions)
@@ -23,9 +25,11 @@ pitui --skin win95 --model anthropic/opus-5.5 # Pi 95 skin + forwarded Pi flags
 pitui --demo                                  # Interactive offline showcase
 ```
 
-Every standard Pi flag, subcommand (`auth`, `list`, `install`, …), slash command, and extension works unchanged. Switch skins live anytime with `Alt+S` or `/skin`. Live voice requires [`pi-live-codex`](https://www.npmjs.com/package/pi-live-codex) from [brettinternet/pi-extensions](https://github.com/brettinternet/pi-extensions) (`--demo` simulates it offline).
+All standard Pi flags, subcommands (`auth`, `list`, `install`, …), slash commands, and extensions work unchanged; see `pitui --help`. Live voice requires [`pi-live-codex`](https://www.npmjs.com/package/pi-live-codex) from [brettinternet/pi-extensions](https://github.com/brettinternet/pi-extensions) (`--demo` simulates it offline). Best in a 24-bit truecolor terminal.
 
 ## Controls
+
+Full mouse support works alongside the keyboard: click tool cards, code `Copy` pills, and drawer tabs in Modern, or drag/minimize/maximize windows, click desktop icons, and open `[⊞ Start]` in Pi 95.
 
 | Key / Command                 | Action                                                                                        |
 | ----------------------------- | --------------------------------------------------------------------------------------------- |
