@@ -1,12 +1,12 @@
 ---
 id: PT-1
 title: Core state store, motion engine, skin contracts, and pi-tui compatibility bridge
-status: todo
+status: done
 type: feature
 priority: high
 labels: [foundation]
 created: 2026-12-06T08:09:43Z
-updated: 2026-12-06T08:09:43Z
+updated: 2026-12-06T08:19:30Z
 ---
 
 Implement the foundational architecture under src/state/ and src/bridge/ so the Pi SDK runtime and both animated skins (Modern and Pi 95) share a clean, well-typed contract:
@@ -21,7 +21,11 @@ Implement the foundational architecture under src/state/ and src/bridge/ so the 
 
 ## Acceptance criteria
 
-- [ ] src/state/types.ts, src/state/store.ts, and src/state/motion.ts compile cleanly and export settled contracts for runtime and skins
-- [ ] src/bridge/ansi-blit.ts accurately renders SGR truecolor/256/16 colors, text attributes, OSC 8 links, wide characters, and maps CURSOR_MARKER to frame.cursor
-- [ ] src/bridge/shim-tui.ts, src/bridge/input-adapter.ts, and src/bridge/live-parser.ts bridge pi-tui components, keyboard/mouse input, and live-codex telemetry
-- [ ] Unit tests cover ANSI blitting, key/mouse translation, store state transitions, and live-visualizer frame extraction; task ci passes
+- [x] src/state/types.ts, src/state/store.ts, and src/state/motion.ts compile cleanly and export settled contracts for runtime and skins
+  Evidence: Implemented src/state/types.ts, src/state/store.ts, and src/state/motion.ts; tsc --noEmit and biome check pass cleanly
+- [x] src/bridge/ansi-blit.ts accurately renders SGR truecolor/256/16 colors, text attributes, OSC 8 links, wide characters, and maps CURSOR_MARKER to frame.cursor
+  Evidence: Implemented src/bridge/ansi-blit.ts with SGR 16/256/truecolor, attributes, OSC 8 links, wide chars, CURSOR_MARKER, and FAKE_CURSOR; verified in test/ansi-blit.test.ts
+- [x] src/bridge/shim-tui.ts, src/bridge/input-adapter.ts, and src/bridge/live-parser.ts bridge pi-tui components, keyboard/mouse input, and live-codex telemetry
+  Evidence: Implemented src/bridge/shim-tui.ts, src/bridge/input-adapter.ts, and src/bridge/live-parser.ts; verified with pi-tui matchesKey and EventBus tests
+- [x] Unit tests cover ANSI blitting, key/mouse translation, store state transitions, and live-visualizer frame extraction; task ci passes
+  Evidence: Added unit tests in test/ansi-blit.test.ts, test/input-adapter.test.ts, test/store.test.ts, and test/live-parser.test.ts; task ci passes (19/19 tests)
