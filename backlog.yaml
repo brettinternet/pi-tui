@@ -1,7 +1,7 @@
 version: 1
 project:
-  id: github.com/brettinternet/pi-tui
-  name: pi-tui
+  id: github.com/brettinternet/pitui
+  name: pitui
 sources:
   - id: tasks
     type: native

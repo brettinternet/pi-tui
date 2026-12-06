@@ -9,18 +9,20 @@ describe("cli scaffold", () => {
       version: false,
       skin: "win95",
       demo: true,
+      piArgs: [],
     });
     expect(parseCliArgs(["--skin=modern", "-v"])).toEqual({
       help: false,
       version: true,
       skin: "modern",
       demo: false,
+      piArgs: ["-v"],
     });
   });
 
   test("help includes version and skin options", () => {
     const help = formatHelp();
-    expect(help).toContain(VERSION);
+    expect(help).toContain(`pitui v${VERSION}`);
     expect(help).toContain("--skin");
   });
 });

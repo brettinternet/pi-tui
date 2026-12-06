@@ -2,8 +2,8 @@
 
 ## Project Overview
 
-`pi-tui` is a standalone animated terminal UI wrapping `@earendil-works/pi-coding-agent` via Vercel Labs' `tui` engine.
-It preserves full Pi functionality (extensions, tools, shortcuts, skills, MCP, `pi-live`) via an in-process SDK session and a `pi-tui` compatibility bridge, while rendering two swappable 60fps skins:
+`pitui` is a standalone animated terminal UI wrapping `@earendil-works/pi-coding-agent` via Vercel Labs' `tui` engine.
+It preserves full Pi functionality (extensions, tools, shortcuts, skills, MCP, `pi-live`) via an in-process SDK session and a `@earendil-works/pi-tui` compatibility bridge, while rendering two swappable 60fps skins:
 
 1. **Modern ("Kinetic Craft")**: Spring physics, per-token streaming bloom, 1-row Bayer-dithered aurora shader ribbon, gliding command palette, rolling telemetry odometers, and dual-channel voice waveform.
 2. **Retro ("Pi 95")**: Draggable pixel-beveled Windows 95/98 desktop, Win98 titlebar gradients, Taskbar + Start Menu, animated Clippy integrated with Pi + `pi-live`, `Voice.exe` oscilloscope, `TaskMgr.exe`, Flying Files, and Disk Defragmenter compaction.

@@ -90,9 +90,9 @@ jobs:
       - name: Generate checksums and release notes
         run: |
           for target in darwin_arm64 darwin_amd64 linux_amd64 linux_arm64; do
-            test -f "dist/release/pi-tui_${target}.tar.gz"
+            test -f "dist/release/pitui_${target}.tar.gz"
           done
-          (cd dist/release && sha256sum pi-tui_*.tar.gz > checksums.txt && sha256sum -c checksums.txt)
+          (cd dist/release && sha256sum pitui_*.tar.gz > checksums.txt && sha256sum -c checksums.txt)
           mise exec git-cliff -- git-cliff --current --strip header --output dist/release/notes.md
 
       - name: Create GitHub Release
@@ -103,5 +103,5 @@ jobs:
             --verify-tag \
             --title "$RELEASE_TAG" \
             --notes-file dist/release/notes.md \
-            dist/release/pi-tui_*.tar.gz \
+            dist/release/pitui_*.tar.gz \
             dist/release/checksums.txt

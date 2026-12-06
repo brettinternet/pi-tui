@@ -142,7 +142,7 @@ export class PiKeybindingsShim extends TuiKeybindingsManager {
   }
 
   reload(): void {
-    // Config is kept in memory for pi-tui.
+    // Config is kept in memory for pitui.
   }
 
   getEffectiveConfig(): KeybindingsConfig {

@@ -14,13 +14,13 @@ import {
 describe("release packaging helpers", () => {
   test("parses build-local and build arguments with version normalization and default bun target", () => {
     expect(parseReleaseArgs([])).toEqual({ command: "build-local" });
-    expect(parseReleaseArgs(["build-local", "--version", "v0.1.0"])).toEqual({
+    expect(parseReleaseArgs(["build-local", "--version", "v0.2.0"])).toEqual({
       command: "build-local",
-      version: "0.1.0",
+      version: "0.2.0",
     });
-    expect(parseReleaseArgs(["build", "--version", "v0.1.0", "--target", "darwin_arm64"])).toEqual({
+    expect(parseReleaseArgs(["build", "--version", "v0.2.0", "--target", "darwin_arm64"])).toEqual({
       command: "build",
-      version: "0.1.0",
+      version: "0.2.0",
       target: "darwin_arm64",
       bunTarget: "bun-darwin-arm64",
     });
@@ -43,11 +43,11 @@ describe("release packaging helpers", () => {
     expect(() => parseReleaseArgs(["build", "--target", "darwin_arm64"])).toThrow(
       /Missing required --version/,
     );
-    expect(() => parseReleaseArgs(["build", "--version", "v0.1.0"])).toThrow(
+    expect(() => parseReleaseArgs(["build", "--version", "v0.2.0"])).toThrow(
       /Missing required --target/,
     );
     expect(() =>
-      parseReleaseArgs(["build", "--version", "v0.1.0", "--target", "windows_amd64"]),
+      parseReleaseArgs(["build", "--version", "v0.2.0", "--target", "windows_amd64"]),
     ).toThrow(/Unsupported target/);
     expect(() => parseReleaseArgs(["publish"])).toThrow(/Unknown release command/);
     expect(() => normalizeVersion("   ")).toThrow(/must not be empty/);
@@ -60,17 +60,17 @@ describe("release packaging helpers", () => {
       linux_amd64: "bun-linux-x64",
       linux_arm64: "bun-linux-arm64",
     });
-    expect(getArchiveName("darwin_arm64")).toBe("pi-tui_darwin_arm64.tar.gz");
-    expect(getArchiveName("darwin_amd64")).toBe("pi-tui_darwin_amd64.tar.gz");
-    expect(getArchiveName("linux_amd64")).toBe("pi-tui_linux_amd64.tar.gz");
-    expect(getArchiveName("linux_arm64")).toBe("pi-tui_linux_arm64.tar.gz");
+    expect(getArchiveName("darwin_arm64")).toBe("pitui_darwin_arm64.tar.gz");
+    expect(getArchiveName("darwin_amd64")).toBe("pitui_darwin_amd64.tar.gz");
+    expect(getArchiveName("linux_amd64")).toBe("pitui_linux_amd64.tar.gz");
+    expect(getArchiveName("linux_arm64")).toBe("pitui_linux_arm64.tar.gz");
   });
 
   test("constructs bun compile command with required autoload flags, version define, and target", () => {
     const cmd = buildCompileCommand({
       rootDir: process.cwd(),
-      outFile: "/tmp/out/pi-tui",
-      version: "0.1.0",
+      outFile: "/tmp/out/pitui",
+      version: "0.2.0",
       bunTarget: "bun-linux-arm64",
     });
 
@@ -82,24 +82,24 @@ describe("release packaging helpers", () => {
       "--no-compile-autoload-dotenv",
       "--compile-autoload-package-json",
       "--define",
-      '__PI_TUI_VERSION__="0.1.0"',
+      '__PITUI_VERSION__="0.2.0"',
     ]);
     expect(cmd).toContain("--target=bun-linux-arm64");
-    expect(cmd.slice(-2)).toEqual(["--outfile", "/tmp/out/pi-tui"]);
+    expect(cmd.slice(-2)).toEqual(["--outfile", "/tmp/out/pitui"]);
   });
 
-  test("computes deterministic sha256 checksums for pi-tui_*.tar.gz archives", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "pi-tui-checksums-"));
+  test("computes deterministic sha256 checksums for pitui_*.tar.gz archives", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "pitui-checksums-"));
     try {
-      writeFileSync(join(tempDir, "pi-tui_linux_amd64.tar.gz"), "linux-payload");
-      writeFileSync(join(tempDir, "pi-tui_darwin_arm64.tar.gz"), "darwin-payload");
+      writeFileSync(join(tempDir, "pitui_linux_amd64.tar.gz"), "linux-payload");
+      writeFileSync(join(tempDir, "pitui_darwin_arm64.tar.gz"), "darwin-payload");
       writeFileSync(join(tempDir, "notes.md"), "ignored");
 
       const checksumsPath = updateChecksumsFile(tempDir);
       const lines = readFileSync(checksumsPath, "utf-8").trim().split("\n");
       expect(lines).toHaveLength(2);
-      expect(lines[0]).toMatch(/^[a-f0-9]{64} {2}pi-tui_darwin_arm64\.tar\.gz$/);
-      expect(lines[1]).toMatch(/^[a-f0-9]{64} {2}pi-tui_linux_amd64\.tar\.gz$/);
+      expect(lines[0]).toMatch(/^[a-f0-9]{64} {2}pitui_darwin_arm64\.tar\.gz$/);
+      expect(lines[1]).toMatch(/^[a-f0-9]{64} {2}pitui_linux_amd64\.tar\.gz$/);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

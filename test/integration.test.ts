@@ -76,7 +76,7 @@ afterEach(async () => {
   }
 });
 
-describe("End-to-end pi-tui integration", () => {
+describe("End-to-end pitui integration", () => {
   test("live skin switch modern -> win95 (CRT collapse) and win95 -> modern (liquid dissolve) settles cleanly", async () => {
     const { bridge, app } = await mountBridge({ skin: "modern", demoAutoStart: false });
 

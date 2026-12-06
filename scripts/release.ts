@@ -56,7 +56,7 @@ export function isReleaseTarget(value: string): value is ReleaseTarget {
 
 /** Return the mise-compatible tar.gz archive filename for a target. */
 export function getArchiveName(target: ReleaseTarget): string {
-  return `pi-tui_${target}.tar.gz`;
+  return `pitui_${target}.tar.gz`;
 }
 
 function readFlagValue(
@@ -164,7 +164,7 @@ export function parseReleaseArgs(argv: readonly string[]): ReleaseCommand {
 export function readPackageVersion(rootDir: string): string {
   const pkgPath = join(rootDir, "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as { version?: string };
-  return normalizeVersion(pkg.version ?? "0.1.0");
+  return normalizeVersion(pkg.version ?? "0.2.0");
 }
 
 function collectMatchingFiles(
@@ -294,7 +294,7 @@ export function buildCompileCommand(options: {
     "--no-compile-autoload-dotenv",
     "--compile-autoload-package-json",
     "--define",
-    `__PI_TUI_VERSION__=${JSON.stringify(options.version)}`,
+    `__PITUI_VERSION__=${JSON.stringify(options.version)}`,
   ];
 
   if (options.bunTarget) {
@@ -322,8 +322,8 @@ function runCommand(cmd: readonly string[], cwd: string): string {
 
 function createTarGzArchive(stageDir: string, archivePath: string, cwd: string): void {
   const topLevelEntries = readdirSync(stageDir).sort();
-  if (!topLevelEntries.includes("pi-tui")) {
-    throw new Error(`Staging directory ${stageDir} is missing top-level pi-tui binary`);
+  if (!topLevelEntries.includes("pitui")) {
+    throw new Error(`Staging directory ${stageDir} is missing top-level pitui binary`);
   }
   mkdirSync(dirname(archivePath), { recursive: true });
   runCommand(["tar", "-czf", archivePath, "-C", stageDir, ...topLevelEntries], cwd);
@@ -332,15 +332,15 @@ function createTarGzArchive(stageDir: string, archivePath: string, cwd: string):
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  if (!listing.includes("pi-tui")) {
-    throw new Error(`Archive ${archivePath} does not contain top-level pi-tui executable`);
+  if (!listing.includes("pitui")) {
+    throw new Error(`Archive ${archivePath} does not contain top-level pitui executable`);
   }
 }
 
-/** Recompute `checksums.txt` for all `pi-tui_*.tar.gz` archives in `releaseDir`. */
+/** Recompute `checksums.txt` for all `pitui_*.tar.gz` archives in `releaseDir`. */
 export function updateChecksumsFile(releaseDir: string): string {
   const archives = readdirSync(releaseDir)
-    .filter((name) => name.startsWith("pi-tui_") && name.endsWith(".tar.gz"))
+    .filter((name) => name.startsWith("pitui_") && name.endsWith(".tar.gz"))
     .sort();
 
   const lines = archives.map((name) => {
@@ -357,7 +357,7 @@ export function updateChecksumsFile(releaseDir: string): string {
 
 function buildLocal(rootDir: string, version: string): void {
   const outDir = join(rootDir, "dist");
-  const outFile = join(outDir, "pi-tui");
+  const outFile = join(outDir, "pitui");
   mkdirSync(outDir, { recursive: true });
 
   const compileCmd = buildCompileCommand({ rootDir, outFile, version });
@@ -374,7 +374,7 @@ function buildReleaseArchive(
 ): void {
   const stageDir = join(rootDir, "dist", "stage", options.target);
   const releaseDir = join(rootDir, "dist", "release");
-  const outFile = join(stageDir, "pi-tui");
+  const outFile = join(stageDir, "pitui");
   const archivePath = join(releaseDir, getArchiveName(options.target));
 
   rmSync(stageDir, { recursive: true, force: true });

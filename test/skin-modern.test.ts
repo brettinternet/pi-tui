@@ -10,7 +10,7 @@ function createHarness(options: { columns?: number; rows?: number } = {}) {
     modelId: "claude-sonnet-4",
     provider: "anthropic",
     thinkingLevel: "high",
-    cwd: "/workspace/pi-tui",
+    cwd: "/workspace/pitui",
     gitBranch: "pt-3-modern",
   });
   const skin = createModernSkin();

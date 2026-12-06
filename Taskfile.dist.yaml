@@ -17,17 +17,17 @@ tasks:
       - mise exec lefthook -- lefthook install
 
   run:
-    desc: Launch pi-tui (pass extra args after --, e.g. task run -- --skin win95)
+    desc: Launch pitui (pass extra args after --, e.g. task run -- --skin win95)
     interactive: true
     cmd: mise exec bun -- bun run src/cli.ts {{.CLI_ARGS}}
 
   run:modern:
-    desc: Launch pi-tui with the Modern Kinetic Craft skin
+    desc: Launch pitui with the Modern Kinetic Craft skin
     interactive: true
     cmd: mise exec bun -- bun run src/cli.ts --skin modern {{.CLI_ARGS}}
 
   run:win95:
-    desc: Launch pi-tui with the Retro Pi 95 + Clippy skin
+    desc: Launch pitui with the Retro Pi 95 + Clippy skin
     interactive: true
     cmd: mise exec bun -- bun run src/cli.ts --skin win95 {{.CLI_ARGS}}
 
@@ -47,7 +47,7 @@ tasks:
     cmd: mise exec bun -- bun run src/cli.ts --demo --skin win95 {{.CLI_ARGS}}
 
   build:
-    desc: Compile a standalone native pi-tui binary into dist/ for the current platform
+    desc: Compile a standalone native pitui binary into dist/ for the current platform
     cmd: mise exec bun -- bun run scripts/release.ts build-local
 
   release:build:

@@ -202,7 +202,7 @@ function createInitialState(initial: Partial<AppState> = {}): AppState {
     footerComponent: null,
     customEditor: null,
     editorText: "",
-    title: "pi-tui",
+    title: "pitui",
     clippyVisible: true,
     demoMode: false,
     ...initial,

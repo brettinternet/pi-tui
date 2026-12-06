@@ -1,15 +1,15 @@
 {
-  "name": "pi-tui",
-  "version": "0.1.0",
+  "name": "pitui",
+  "version": "0.2.0",
   "description": "Animated terminal UI for Pi built with Vercel tui — featuring Modern Kinetic Craft and Retro Pi 95 + Clippy skins",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/brettinternet/pi-tui.git"
+    "url": "https://github.com/brettinternet/pitui.git"
   },
   "bin": {
-    "pi-tui": "./src/cli.ts"
+    "pitui": "./src/cli.ts"
   },
   "scripts": {
     "dev": "bun run src/cli.ts",

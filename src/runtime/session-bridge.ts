@@ -1,11 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
+import {
+  type AssistantMessageEvent,
+  type ImageContent,
+  modelsAreEqual,
+} from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   type AgentSessionEvent,
   type AgentSessionRuntime,
+  type AgentSessionRuntimeDiagnostic,
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
@@ -13,6 +21,7 @@ import {
   createEventBus,
   createMcpExtension,
   createToolSearchExtension,
+  detectSupportedImageMimeTypeFromFile,
   type EventBusController,
   getAgentDir,
   LoginDialogComponent,
@@ -20,10 +29,12 @@ import {
   OAuthSelectorComponent,
   type KeybindingsManager as PiKeybindingsManagerType,
   resolveCliModel,
+  resolveModelScopeWithDiagnostics,
   SessionManager,
   SessionSelectorComponent,
   type SettingsCallbacks,
   type SettingsConfig,
+  SettingsManager,
   SettingsSelectorComponent,
   ThemeSelectorComponent,
   ThinkingSelectorComponent,
@@ -64,11 +75,41 @@ export interface PiRuntimeBridgeOptions {
   /** Timer speed scale for demo mode (1 = real-time, smaller = faster for tests). */
   demoTimingScale?: number;
   continueSession?: boolean;
-  resume?: string | true;
+  resume?: string | boolean;
+  session?: string;
+  sessionId?: string;
+  fork?: string;
+  sessionDir?: string;
+  name?: string;
   model?: string;
   provider?: string;
+  apiKey?: string;
   thinking?: ThinkingLevel;
+  models?: string[];
   noSession?: boolean;
+  tools?: string[];
+  excludeTools?: string[];
+  noTools?: boolean;
+  noBuiltinTools?: boolean;
+  extensions?: string[];
+  noExtensions?: boolean;
+  noMcp?: boolean;
+  skills?: string[];
+  noSkills?: boolean;
+  promptTemplates?: string[];
+  noPromptTemplates?: boolean;
+  themes?: string[];
+  useTheme?: string;
+  noThemes?: boolean;
+  noContextFiles?: boolean;
+  systemPrompt?: string;
+  appendSystemPrompt?: string[];
+  offline?: boolean;
+  verbose?: boolean;
+  projectTrustOverride?: boolean;
+  fileArgs?: string[];
+  messages?: string[];
+  unknownFlags?: Map<string, boolean | string>;
   initialPrompt?: string;
   onRequestRender?: () => void;
   onQuit?: () => void;
@@ -170,24 +211,140 @@ function extractMessageUsage(message: unknown): MessageUsage | undefined {
   };
 }
 
-function openSessionManager(options: PiRuntimeBridgeOptions, cwd: string): SessionManager {
+function expandTilde(input: string): string {
+  if (input === "~") {
+    return homedir();
+  }
+  if (input.startsWith("~/")) {
+    return join(homedir(), input.slice(2));
+  }
+  return input;
+}
+
+function resolveCliResourcePaths(cwd: string, paths?: string[]): string[] | undefined {
+  if (!paths || paths.length === 0) {
+    return undefined;
+  }
+  return paths.map((value) => {
+    if (value.startsWith(".") || value.startsWith("/") || value.startsWith("~")) {
+      return resolve(cwd, expandTilde(value));
+    }
+    return value;
+  });
+}
+
+async function resolveSessionPathArg(
+  sessionArg: string,
+  cwd: string,
+  sessionDir?: string,
+): Promise<string | undefined> {
+  if (sessionArg.includes("/") || sessionArg.includes("\\") || sessionArg.endsWith(".jsonl")) {
+    return resolve(cwd, expandTilde(sessionArg));
+  }
+  const exact = SessionManager.findById(cwd, sessionArg, sessionDir);
+  if (exact) {
+    return exact;
+  }
+  const localSessions = await SessionManager.list(cwd, sessionDir);
+  const localMatch = localSessions.find((s) => s.id.startsWith(sessionArg));
+  if (localMatch) {
+    return localMatch.path;
+  }
+  const allSessions = await SessionManager.listAll(sessionDir);
+  const globalMatch =
+    allSessions.find((s) => s.id === sessionArg) ??
+    allSessions.find((s) => s.id.startsWith(sessionArg));
+  return globalMatch?.path;
+}
+
+async function openSessionManager(
+  options: PiRuntimeBridgeOptions,
+  cwd: string,
+): Promise<SessionManager> {
+  const sessionDir = options.sessionDir ? resolve(cwd, expandTilde(options.sessionDir)) : undefined;
+  let manager: SessionManager;
+
   if (options.noSession) {
-    return SessionManager.inMemory(cwd);
-  }
-  if (typeof options.resume === "string" && options.resume.length > 0) {
-    const byId = SessionManager.findById(cwd, options.resume);
+    manager = SessionManager.inMemory(
+      cwd,
+      options.sessionId !== undefined ? { id: options.sessionId } : undefined,
+    );
+  } else if (options.fork) {
+    const sourcePath = await resolveSessionPathArg(options.fork, cwd, sessionDir);
+    if (!sourcePath) {
+      throw new Error(`No session found matching '${options.fork}'`);
+    }
+    manager = SessionManager.forkFrom(
+      sourcePath,
+      cwd,
+      sessionDir,
+      options.sessionId !== undefined ? { id: options.sessionId } : undefined,
+    );
+  } else if (options.session) {
+    const resolvedPath = await resolveSessionPathArg(options.session, cwd, sessionDir);
+    if (!resolvedPath) {
+      throw new Error(`No session found matching '${options.session}'`);
+    }
+    manager = SessionManager.open(resolvedPath, sessionDir);
+  } else if (typeof options.resume === "string" && options.resume.length > 0) {
+    const byId = SessionManager.findById(cwd, options.resume, sessionDir);
     if (byId) {
-      return SessionManager.open(byId);
+      manager = SessionManager.open(byId, sessionDir);
+    } else if (existsSync(options.resume)) {
+      manager = SessionManager.open(options.resume, sessionDir);
+    } else {
+      manager = SessionManager.continueRecent(cwd, sessionDir);
     }
-    if (existsSync(options.resume)) {
-      return SessionManager.open(options.resume);
+  } else if (options.continueSession || options.resume === true) {
+    manager = SessionManager.continueRecent(cwd, sessionDir);
+  } else if (options.sessionId) {
+    const existing = SessionManager.findById(cwd, options.sessionId, sessionDir);
+    manager = existing
+      ? SessionManager.open(existing, sessionDir)
+      : SessionManager.create(cwd, sessionDir, { id: options.sessionId });
+  } else {
+    manager = SessionManager.create(cwd, sessionDir);
+  }
+
+  if (options.name !== undefined) {
+    const trimmedName = options.name.trim();
+    if (trimmedName.length > 0) {
+      manager.appendSessionInfo(trimmedName);
     }
-    return SessionManager.continueRecent(cwd);
   }
-  if (options.continueSession || options.resume === true) {
-    return SessionManager.continueRecent(cwd);
+
+  return manager;
+}
+
+async function loadFileArguments(
+  fileArgs: readonly string[],
+  cwd: string,
+): Promise<{ text: string; images: ImageContent[] }> {
+  let text = "";
+  const images: ImageContent[] = [];
+
+  for (const fileArg of fileArgs) {
+    const absolutePath = resolve(cwd, expandTilde(fileArg));
+    const stats = await stat(absolutePath);
+    if (stats.size === 0) {
+      continue;
+    }
+    const mimeType = await detectSupportedImageMimeTypeFromFile(absolutePath);
+    if (mimeType) {
+      const content = await readFile(absolutePath);
+      images.push({
+        type: "image",
+        mimeType,
+        data: content.toString("base64"),
+      });
+      text += `<file name="${absolutePath}"></file>\n`;
+    } else {
+      const content = (await readFile(absolutePath, "utf-8")).replace(/^\uFEFF/, "");
+      text += `<file name="${absolutePath}">\n${content}\n</file>\n`;
+    }
   }
-  return SessionManager.create(cwd);
+
+  return { text, images };
 }
 
 /**
@@ -203,7 +360,7 @@ export function createFallbackSkin(id: SkinId = "modern"): Skin {
         return;
       }
 
-      const header = ` pi-tui [${state.skin}] | ${state.modelId ?? "no-model"} | ${state.phase} | ${state.gitBranch ?? state.cwd} `;
+      const header = ` pitui [${state.skin}] | ${state.modelId ?? "no-model"} | ${state.phase} | ${state.gitBranch ?? state.cwd} `;
       drawText(frame, 0, 0, header.slice(0, columns), { bold: true, inverse: true });
 
       const composerHeight = 3;
@@ -1074,7 +1231,7 @@ export async function createPiRuntimeBridge(
 
     items.push({
       id: "cmd-quit",
-      label: "Quit pi-tui",
+      label: "Quit pitui",
       category: "App",
       shortcut: "/quit",
       action: () => actions.quit(),
@@ -1717,15 +1874,49 @@ export async function createPiRuntimeBridge(
   };
 
   if (!demoMode && !options.skipRuntimeBoot) {
-    const initialSessionManager = openSessionManager(options, cwd);
+    if (options.offline) {
+      process.env.PI_OFFLINE = "1";
+      process.env.PI_SKIP_VERSION_CHECK = "1";
+    }
+
+    const resolvedExtensionPaths = resolveCliResourcePaths(cwd, options.extensions);
+    const resolvedSkillPaths = resolveCliResourcePaths(cwd, options.skills);
+    const resolvedPromptTemplatePaths = resolveCliResourcePaths(cwd, options.promptTemplates);
+    const resolvedThemePaths = resolveCliResourcePaths(cwd, options.themes);
+
+    const initialSessionManager = await openSessionManager(options, cwd);
 
     runtime = await createAgentSessionRuntime(
       async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager, sessionStartEvent }) => {
+        const runtimeSettingsManager =
+          options.projectTrustOverride !== undefined
+            ? SettingsManager.create(targetCwd, targetAgentDir, {
+                projectTrusted: options.projectTrustOverride,
+              })
+            : undefined;
+
         const services = await createAgentSessionServices({
           cwd: targetCwd,
           agentDir: targetAgentDir,
+          ...(runtimeSettingsManager ? { settingsManager: runtimeSettingsManager } : {}),
+          ...(options.unknownFlags && options.unknownFlags.size > 0
+            ? { extensionFlagValues: options.unknownFlags }
+            : {}),
           resourceLoaderOptions: {
             eventBus,
+            packageCommandOutput: "capture",
+            additionalExtensionPaths: resolvedExtensionPaths,
+            additionalSkillPaths: resolvedSkillPaths,
+            additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
+            additionalThemePaths: resolvedThemePaths,
+            noExtensions: options.noExtensions,
+            disabledBuiltinExtensions: options.noMcp ? ["mcp"] : undefined,
+            noSkills: options.noSkills,
+            noPromptTemplates: options.noPromptTemplates,
+            noThemes: options.noThemes,
+            noContextFiles: options.noContextFiles,
+            systemPrompt: options.systemPrompt,
+            appendSystemPrompt: options.appendSystemPrompt,
             extensionFactories: [
               createCodemodeExtension(),
               createToolSearchExtension(),
@@ -1734,28 +1925,96 @@ export async function createPiRuntimeBridge(
           },
         });
 
+        const diagnostics: AgentSessionRuntimeDiagnostic[] = [...services.diagnostics];
+
+        const modelPatterns = options.models ?? services.settingsManager.getEnabledModels();
+        const { scopedModels, diagnostics: modelScopeDiagnostics } =
+          modelPatterns && modelPatterns.length > 0
+            ? await resolveModelScopeWithDiagnostics(modelPatterns, services.modelRuntime, {
+                signal: AbortSignal.timeout(15_000),
+              })
+            : { scopedModels: [], diagnostics: [] };
+
+        for (const diag of modelScopeDiagnostics) {
+          diagnostics.push(diag);
+          store.pushToast(diag.message, "warning");
+        }
+
         let resolvedModel: ReturnType<typeof resolveCliModel>["model"];
         let resolvedThinking = options.thinking;
-        if (options.model || options.provider) {
+        let cliThinkingFromModel = false;
+
+        if (options.provider && !options.model) {
+          const message = `--provider requires --model (for example: --provider ${options.provider} --model <pattern>)`;
+          diagnostics.push({ type: "error", message });
+          store.pushToast(message, "error");
+        }
+
+        if (options.model) {
           const cliModel = resolveCliModel({
             cliProvider: options.provider,
             cliModel: options.model,
             cliThinking: options.thinking,
+            inlineApiKey: Boolean(options.apiKey),
             modelRuntime: services.modelRuntime,
           });
-          if (cliModel.model) {
-            resolvedModel = cliModel.model;
-          }
-          if (cliModel.thinkingLevel) {
-            resolvedThinking = cliModel.thinkingLevel;
-          }
           if (cliModel.warning) {
+            diagnostics.push({ type: "warning", message: cliModel.warning });
             store.pushToast(cliModel.warning, "warning");
           }
           if (cliModel.error) {
+            diagnostics.push({ type: "error", message: cliModel.error });
             store.pushToast(cliModel.error, "error");
           }
+          if (cliModel.model) {
+            resolvedModel = cliModel.model;
+            if (!options.thinking && cliModel.thinkingLevel) {
+              resolvedThinking = cliModel.thinkingLevel;
+              cliThinkingFromModel = true;
+            }
+          }
         }
+
+        const hasExistingSession = sessionManager.buildSessionContext().messages.length > 0;
+        if (!resolvedModel && scopedModels.length > 0 && !hasExistingSession) {
+          const savedProvider = services.settingsManager.getDefaultProvider();
+          const savedModelId = services.settingsManager.getDefaultModel();
+          const savedModel =
+            savedProvider && savedModelId
+              ? services.modelRuntime.getModel(savedProvider, savedModelId)
+              : undefined;
+          const savedInScope = savedModel
+            ? scopedModels.find((sm) => modelsAreEqual(sm.model, savedModel))
+            : undefined;
+          const selectedScope = savedInScope ?? scopedModels[0];
+          if (selectedScope) {
+            resolvedModel = selectedScope.model;
+            if (!options.thinking && selectedScope.thinkingLevel) {
+              resolvedThinking = selectedScope.thinkingLevel;
+            }
+          }
+        }
+
+        if (options.thinking) {
+          resolvedThinking = options.thinking;
+        }
+
+        if (options.apiKey) {
+          if (!resolvedModel) {
+            const message =
+              "--api-key requires a model to be specified via --model, --provider/--model, or --models";
+            diagnostics.push({ type: "error", message });
+            store.pushToast(message, "error");
+          } else {
+            await services.modelRuntime.setRuntimeApiKey(resolvedModel.provider, options.apiKey);
+          }
+        }
+
+        const noTools: "all" | "builtin" | undefined = options.noTools
+          ? "all"
+          : options.noBuiltinTools
+            ? "builtin"
+            : undefined;
 
         const result = await createAgentSessionFromServices({
           services,
@@ -1763,12 +2022,27 @@ export async function createPiRuntimeBridge(
           sessionStartEvent,
           model: resolvedModel,
           thinkingLevel: resolvedThinking,
+          ...(scopedModels.length > 0
+            ? {
+                scopedModels: scopedModels.map((sm) => ({
+                  model: sm.model,
+                  thinkingLevel: sm.thinkingLevel,
+                })),
+              }
+            : {}),
+          ...(options.tools ? { tools: [...options.tools] } : {}),
+          ...(options.excludeTools ? { excludeTools: [...options.excludeTools] } : {}),
+          ...(noTools ? { noTools } : {}),
         });
+
+        if (result.session.model && (options.thinking !== undefined || cliThinkingFromModel)) {
+          result.session.setThinkingLevel(result.session.thinkingLevel);
+        }
 
         return {
           ...result,
           services,
-          diagnostics: services.diagnostics,
+          diagnostics,
         };
       },
       {
@@ -1787,13 +2061,57 @@ export async function createPiRuntimeBridge(
     });
     runtime.setRebindSession(bindSession);
 
+    if (options.useTheme) {
+      ui.setTheme(options.useTheme);
+    }
+
     await bindSession(runtime.session);
 
-    if (options.initialPrompt && options.initialPrompt.trim().length > 0) {
-      actions.submitPrompt(options.initialPrompt);
+    const startupMessages =
+      options.messages && options.messages.length > 0
+        ? options.messages
+        : options.initialPrompt && options.initialPrompt.trim().length > 0
+          ? [options.initialPrompt]
+          : [];
+
+    if (options.fileArgs && options.fileArgs.length > 0) {
+      try {
+        const { text: fileText, images } = await loadFileArguments(options.fileArgs, cwd);
+        const firstMessage = startupMessages[0] ?? "";
+        const combined = `${fileText}${firstMessage}`.trim();
+        if (combined.length > 0 || images.length > 0) {
+          store.addUserMessage(combined);
+          void runtime.session
+            .prompt(combined, images.length > 0 ? { images } : undefined)
+            .catch((error: unknown) => {
+              const message = error instanceof Error ? error.message : String(error);
+              store.setError(message);
+              store.pushToast(message, "error");
+            });
+        }
+        for (const extraMessage of startupMessages.slice(1)) {
+          if (extraMessage.trim().length > 0) {
+            actions.submitPrompt(extraMessage);
+          }
+        }
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        store.pushToast(`Failed to read @file argument: ${message}`, "error");
+      }
+    } else if (startupMessages.length > 0) {
+      for (const message of startupMessages) {
+        if (message.trim().length > 0) {
+          actions.submitPrompt(message);
+        }
+      }
     }
-  } else if (demoMode && options.initialPrompt && options.initialPrompt.trim().length > 0) {
-    actions.submitPrompt(options.initialPrompt);
+  } else if (demoMode) {
+    const demoPrompt =
+      options.initialPrompt?.trim() ||
+      (options.messages && options.messages.length > 0 ? options.messages.join(" ").trim() : "");
+    if (demoPrompt.length > 0) {
+      actions.submitPrompt(demoPrompt);
+    }
   }
 
   return {

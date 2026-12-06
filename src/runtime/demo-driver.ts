@@ -389,7 +389,7 @@ export function createDemoDriver(options: DemoDriverOptions): DemoDriver {
       modelId: "claude-sonnet-4-5",
       provider: "anthropic",
       thinkingLevel: "high",
-      title: "pi-tui — Interactive Demo",
+      title: "pitui — Interactive Demo",
       demoMode: true,
     });
     store.updateMetrics({
@@ -581,7 +581,7 @@ export function createDemoDriver(options: DemoDriverOptions): DemoDriver {
     modelId: "claude-sonnet-4-5",
     provider: "anthropic",
     thinkingLevel: "high",
-    title: "pi-tui — Interactive Demo",
+    title: "pitui — Interactive Demo",
     demoMode: true,
   });
 

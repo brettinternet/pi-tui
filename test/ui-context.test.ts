@@ -41,8 +41,8 @@ describe("ExtensionUIContext", () => {
 
     const inputPromise = ui.input("Name", "Enter name");
     expect(store.getState().dialog?.kind).toBe("input");
-    ui.resolveDialog("pi-tui");
-    expect(await inputPromise).toBe("pi-tui");
+    ui.resolveDialog("pitui");
+    expect(await inputPromise).toBe("pitui");
 
     const editorPromise = ui.editor("Notes", "initial");
     expect(store.getState().dialog?.kind).toBe("editor");

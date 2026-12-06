@@ -1,4 +1,4 @@
-# pi-tui
+# pitui
 
 An animated 60fps terminal UI for [Pi](https://github.com/earendil-works/pi) powered by Vercel Labs' [`tui`](https://github.com/vercel-labs/tui) engine — with full Pi extension, tool, shortcut, MCP, skill, and `pi-live` voice support.
 
@@ -12,17 +12,17 @@ Live skin switches animate with a CRT collapse + phosphor dot flash into **Pi 95
 ## Install with mise
 
 ```sh
-mise use -g github:brettinternet/pi-tui
-pi-tui
+mise use -g github:brettinternet/pitui
+pitui
 ```
 
 ## Task Targets
 
 ```sh
 task init             # Install pinned tools, dependencies, and Git hooks
-task run              # Run pi-tui against your Pi config & extensions
-task run:modern       # Launch pi-tui with the Modern Kinetic Craft skin
-task run:win95        # Launch pi-tui with the Retro Pi 95 + Clippy skin
+task run              # Run pitui against your Pi config & extensions
+task run:modern       # Launch pitui with the Modern Kinetic Craft skin
+task run:win95        # Launch pitui with the Retro Pi 95 + Clippy skin
 task demo:modern      # Interactive Modern showcase (no API key needed)
 task demo:win95       # Interactive Pi 95 + Clippy showcase (no API key needed)
 task ci               # Full security, lint, typecheck, test, and smoke gate
@@ -62,7 +62,7 @@ task ci               # Full security, lint, typecheck, test, and smoke gate
 | `/new`                                    | Start a new session                                       |
 | `/fork`                                   | Fork from an earlier user message                         |
 | `/help`                                   | Show commands and keyboard shortcuts                      |
-| `/quit`                                   | Exit `pi-tui`                                             |
+| `/quit`                                   | Exit `pitui`                                              |
 | `!cmd` / `!!cmd`                          | Run a shell command via Pi                                |
 
 In `--demo` mode, additional showcase commands are available: `/confirm` (confirmation dialog + Clippy), `/error` (error shake + retry toast), and `/demo tour` (replay the full choreography).
