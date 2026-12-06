@@ -1,0 +1,788 @@
+import { createSpring, type Key, type Rect, type Spring } from "tui";
+import { tuiKeyToRawInput, tuiMouseToPiMouse } from "../../bridge/input-adapter.ts";
+import type { AppState, Skin, SkinActions, SkinRenderContext } from "../../state/types.ts";
+import {
+  type DialogModalHits,
+  type OverlayHit,
+  type PiExeHits,
+  renderDefragOverlay,
+  renderDialogModal,
+  renderExtensionOverlays,
+  renderFlyingFilesOverlay,
+  renderMiniBsodBadge,
+  renderPaletteModal,
+  renderPiExeContent,
+  TaskMgrApp,
+  VoiceExeApp,
+  type VoiceExeHits,
+} from "./apps.ts";
+import {
+  type DesktopIconHit,
+  type DesktopIconId,
+  DesktopStarfield,
+  drawBevelBox,
+  drawDesktopBackground,
+  drawDesktopIcons,
+  drawDropShadow,
+  drawStartMenu,
+  drawTaskbar,
+  drawTitlebar,
+  START_MENU_ITEMS,
+  type StartMenuHits,
+  type TaskbarHits,
+  type TaskbarWindowEntry,
+} from "./chrome.ts";
+import { type ClippyHits, Win95Clippy } from "./clippy.ts";
+import { pointInRect, WIN95 } from "./palette.ts";
+import { type ManagedWindow, type Win95WindowId, Win95WindowManager } from "./window-manager.ts";
+
+export {
+  CLIPPY_SPRITE_SIZE,
+  type ClippyFrameOptions,
+  type ClippyPose,
+  type EyeDirection,
+  getClippySprite,
+} from "../../assets/clippy-sprites.ts";
+export { WIN95 } from "./palette.ts";
+export { type ManagedWindow, type Win95WindowId, Win95WindowManager } from "./window-manager.ts";
+
+const FLYING_FILES_THRESHOLD_MS = 1500;
+const BSOD_FLASH_MS = 1800;
+const DOUBLE_CLICK_MS = 450;
+const IDLE_SCREENSAVER_MS = 45_000;
+
+/**
+ * Create the Retro "Pi 95" Windows 95/98 desktop skin with draggable windows,
+ * animated Clippy, Voice.exe, TaskMgr.exe, Flying Files, and Disk Defragmenter.
+ */
+export function createWin95Skin(): Skin {
+  const wm = new Win95WindowManager();
+  const clippy = new Win95Clippy();
+  const voiceApp = new VoiceExeApp();
+  const taskMgrApp = new TaskMgrApp();
+  const starfield = new DesktopStarfield(48);
+
+  // Error shake spring (horizontal cell offset for PI.EXE)
+  const shakeSpring: Spring = createSpring(0, { stiffness: 420, damping: 14, precision: 0.05 });
+
+  let startMenuOpen = false;
+  let startMenuIndex = 0;
+  let screensaverEnabled = false;
+  let selectedDesktopIcon: DesktopIconId | null = null;
+  let lastIconClick: { id: DesktopIconId; at: number } | null = null;
+  let transcriptScrollFromBottom = 0;
+
+  // Transition trackers
+  let prevLiveActive = false;
+  let prevErrorAt: number | undefined;
+  let prevRetryActive = false;
+  let bsodUntilTime = 0;
+  let bsodMessage = "";
+  let lastActivityTime = 0;
+  let lastFrameTime = 0;
+  let lastDesktopRect: Rect = { x: 0, y: 0, columns: 80, rows: 22 };
+
+  // Latest rendered hitboxes for mouse interaction
+  let desktopIconHits: DesktopIconHit[] = [];
+  let taskbarHits: TaskbarHits | null = null;
+  let startMenuHits: StartMenuHits | null = null;
+  let piHits: PiExeHits | null = null;
+  let voiceHits: VoiceExeHits | null = null;
+  let clippyHits: ClippyHits | null = null;
+  let dialogHits: DialogModalHits | null = null;
+  let overlayHits: OverlayHit[] = [];
+
+  function triggerErrorShake(message: string): void {
+    shakeSpring.set(3);
+    shakeSpring.to(0);
+    bsodUntilTime = lastFrameTime + BSOD_FLASH_MS;
+    bsodMessage = message || "An unexpected error occurred in PI.EXE";
+  }
+
+  function activateDesktopIcon(id: DesktopIconId, actions: SkinActions): void {
+    switch (id) {
+      case "repo":
+        wm.focusWindow("pi", true);
+        break;
+      case "sessions":
+        actions.executeCommand("/resume");
+        break;
+      case "voice":
+        wm.focusWindow("voice", true);
+        break;
+      case "taskmgr":
+        wm.focusWindow("taskmgr", true);
+        break;
+      case "recycle":
+        actions.executeCommand("/compact");
+        break;
+    }
+  }
+
+  function activateStartMenuItem(id: string, actions: SkinActions): void {
+    startMenuOpen = false;
+    switch (id) {
+      case "model":
+        actions.executeCommand("/model");
+        break;
+      case "resume":
+        actions.executeCommand("/resume");
+        break;
+      case "tree":
+        actions.executeCommand("/tree");
+        break;
+      case "compact":
+        actions.executeCommand("/compact");
+        break;
+      case "live":
+        actions.executeCommand("/live");
+        wm.focusWindow("voice", true);
+        break;
+      case "voice":
+        wm.focusWindow("voice", true);
+        break;
+      case "taskmgr":
+        wm.focusWindow("taskmgr", true);
+        break;
+      case "clippy":
+        if (actions.toggleClippy) {
+          actions.toggleClippy();
+        } else {
+          actions.executeCommand("/clippy");
+        }
+        break;
+      case "screensaver":
+        screensaverEnabled = !screensaverEnabled;
+        break;
+      case "skin-modern":
+        actions.switchSkin("modern");
+        break;
+      case "quit":
+        actions.quit();
+        break;
+    }
+  }
+
+  function handleMenuBarClick(menuId: string, actions: SkinActions): void {
+    switch (menuId) {
+      case "file":
+        startMenuOpen = !startMenuOpen;
+        break;
+      case "edit":
+        actions.toggleToolsExpanded();
+        break;
+      case "view":
+        wm.focusWindow("taskmgr", true);
+        break;
+      case "tools":
+        wm.focusWindow("voice", true);
+        break;
+      case "skin":
+        actions.switchSkin("modern");
+        break;
+      case "help":
+        if (actions.toggleClippy) {
+          actions.toggleClippy();
+        }
+        break;
+    }
+  }
+
+  function renderWindowFrame(
+    ctx: SkinRenderContext,
+    win: ManagedWindow,
+    desktop: Rect,
+    isActive: boolean,
+    shakeOffsetX: number,
+  ): void {
+    const { frame, state } = ctx;
+    const drawRect: Rect =
+      win.id === "pi" && shakeOffsetX !== 0
+        ? { ...win.rect, x: Math.max(desktop.x, win.rect.x + shakeOffsetX) }
+        : win.rect;
+
+    if (!win.maximized) {
+      drawDropShadow(frame, drawRect, desktop);
+    }
+
+    drawBevelBox(frame, drawRect, {
+      sunken: false,
+      fillBg: WIN95.face,
+      fillFg: WIN95.text,
+    });
+
+    const titleRect: Rect = {
+      x: drawRect.x + 1,
+      y: drawRect.y + 1,
+      columns: Math.max(1, drawRect.columns - 2),
+      rows: 1,
+    };
+    const tHits = drawTitlebar(frame, titleRect, win.title, {
+      active: isActive,
+      icon: win.icon,
+      minimizable: true,
+      maximizable: true,
+      maximized: win.maximized,
+      closable: win.closable,
+    });
+    wm.setTitlebarHits(win.id, tHits);
+
+    const contentRect: Rect = {
+      x: drawRect.x + 1,
+      y: drawRect.y + 2,
+      columns: Math.max(1, drawRect.columns - 2),
+      rows: Math.max(1, drawRect.rows - 3),
+    };
+
+    switch (win.id) {
+      case "pi":
+        piHits = renderPiExeContent(
+          frame,
+          contentRect,
+          state,
+          transcriptScrollFromBottom,
+          isActive && !startMenuOpen,
+        );
+        break;
+      case "voice":
+        voiceHits = voiceApp.render(frame, contentRect, state);
+        break;
+      case "taskmgr":
+        taskMgrApp.render(frame, contentRect, state);
+        break;
+    }
+  }
+
+  function handleMouseKey(key: Key, state: Readonly<AppState>, actions: SkinActions): boolean {
+    const mouse = key.mouse;
+    if (!mouse) {
+      return false;
+    }
+    const { x, y, action, button } = mouse;
+
+    // 1. Continue active drags first
+    if (action === "drag") {
+      if (clippy.isDragging()) {
+        clippy.updateDrag(x, y, lastDesktopRect);
+        return true;
+      }
+      if (wm.isDragging()) {
+        wm.updateDrag(x, y, lastDesktopRect);
+        return true;
+      }
+      return false;
+    }
+
+    if (action === "release") {
+      if (clippy.endDrag()) {
+        return true;
+      }
+      if (wm.endDrag()) {
+        return true;
+      }
+      return false;
+    }
+
+    if (action === "move") {
+      return false;
+    }
+
+    // 2. Wheel scrolling on PI.EXE transcript
+    if (action === "scroll-up" || action === "scroll-down") {
+      if (piHits && pointInRect(x, y, piHits.transcriptRect)) {
+        const delta = action === "scroll-up" ? 3 : -3;
+        transcriptScrollFromBottom = Math.max(0, transcriptScrollFromBottom + delta);
+        return true;
+      }
+      return false;
+    }
+
+    if (action !== "press" || button !== "left") {
+      return false;
+    }
+
+    // 3. Forward clicks inside visible bridged Pi overlays
+    for (let i = overlayHits.length - 1; i >= 0; i--) {
+      const hit = overlayHits[i];
+      if (hit && pointInRect(x, y, hit.contentRect)) {
+        const overlay = state.overlays.find((o) => o.id === hit.id);
+        if (overlay) {
+          actions.forwardMouseToPi(
+            tuiMouseToPiMouse(mouse, hit.contentRect, { clickCount: 1 }),
+            overlay.component,
+          );
+          return true;
+        }
+      }
+    }
+
+    // 4. Clippy confirm buttons & Clippy sprite dragging
+    if (clippyHits) {
+      if (state.dialog?.kind === "confirm") {
+        if (pointInRect(x, y, clippyHits.approveButton)) {
+          actions.resolveDialog(true);
+          return true;
+        }
+        if (pointInRect(x, y, clippyHits.denyButton)) {
+          actions.resolveDialog(false);
+          return true;
+        }
+      }
+      if (clippy.startDrag(x, y)) {
+        return true;
+      }
+    }
+
+    // 5. Native dialog modal clicks
+    if (state.dialog && dialogHits) {
+      if (state.dialog.kind === "confirm") {
+        if (pointInRect(x, y, dialogHits.confirmButton)) {
+          actions.resolveDialog(true);
+          return true;
+        }
+        if (pointInRect(x, y, dialogHits.cancelButton)) {
+          actions.resolveDialog(false);
+          return true;
+        }
+      } else if (state.dialog.kind === "select") {
+        for (const row of dialogHits.optionRows) {
+          if (pointInRect(x, y, row.rect)) {
+            actions.resolveDialog(state.dialog.options[row.index]);
+            return true;
+          }
+        }
+      } else if (state.dialog.kind === "input" || state.dialog.kind === "editor") {
+        if (pointInRect(x, y, dialogHits.confirmButton)) {
+          actions.resolveDialog(state.dialog.value);
+          return true;
+        }
+        if (pointInRect(x, y, dialogHits.cancelButton)) {
+          actions.resolveDialog(undefined);
+          return true;
+        }
+      }
+      if (pointInRect(x, y, dialogHits.modalRect)) {
+        return true;
+      }
+    }
+
+    // 6. Start Menu clicks
+    if (startMenuOpen && startMenuHits) {
+      for (const item of startMenuHits.items) {
+        if (pointInRect(x, y, item.rect)) {
+          startMenuIndex = item.index;
+          activateStartMenuItem(item.id, actions);
+          return true;
+        }
+      }
+      if (pointInRect(x, y, startMenuHits.menuRect)) {
+        return true;
+      }
+      // Click outside Start Menu closes it unless it's the Start button itself (handled below)
+      if (!taskbarHits || !pointInRect(x, y, taskbarHits.startButton)) {
+        startMenuOpen = false;
+      }
+    }
+
+    // 7. Taskbar clicks
+    if (taskbarHits) {
+      if (pointInRect(x, y, taskbarHits.startButton)) {
+        startMenuOpen = !startMenuOpen;
+        return true;
+      }
+      for (const btn of taskbarHits.windowButtons) {
+        if (pointInRect(x, y, btn.rect)) {
+          startMenuOpen = false;
+          wm.toggleFromTaskbar(btn.id as Win95WindowId);
+          return true;
+        }
+      }
+      if (pointInRect(x, y, taskbarHits.trayMic)) {
+        wm.focusWindow("voice", true);
+        return true;
+      }
+    }
+
+    // 8. Window stack clicks (topmost first)
+    const winHit = wm.hitTest(x, y);
+    if (winHit.kind !== "none") {
+      selectedDesktopIcon = null;
+      switch (winHit.kind) {
+        case "minimize":
+          wm.minimizeWindow(winHit.id);
+          return true;
+        case "maximize":
+          wm.toggleMaximize(winHit.id, lastDesktopRect);
+          return true;
+        case "close":
+          wm.closeWindow(winHit.id);
+          return true;
+        case "titlebar":
+          wm.startDrag(winHit.id, x, y);
+          return true;
+        case "body": {
+          wm.focusWindow(winHit.id, false);
+          if (winHit.id === "pi" && piHits) {
+            for (const m of piHits.menuItems) {
+              if (pointInRect(x, y, m.rect)) {
+                handleMenuBarClick(m.id, actions);
+                return true;
+              }
+            }
+            if (pointInRect(x, y, piHits.sendButton)) {
+              const isBusy =
+                state.phase === "thinking" || state.phase === "streaming" || state.phase === "tool";
+              if (isBusy) {
+                actions.abort();
+              } else if (state.editorText.trim().length > 0) {
+                const textVal = state.editorText.trim();
+                actions.setEditorText("");
+                if (textVal.startsWith("/")) {
+                  actions.executeCommand(textVal);
+                } else {
+                  actions.submitPrompt(textVal);
+                }
+              }
+              return true;
+            }
+          }
+          if (winHit.id === "voice" && voiceHits) {
+            if (pointInRect(x, y, voiceHits.recButton)) {
+              if (actions.startLive) {
+                actions.startLive();
+              } else {
+                actions.executeCommand("/live");
+              }
+              return true;
+            }
+            if (pointInRect(x, y, voiceHits.muteButton)) {
+              if (actions.toggleLiveMute) {
+                actions.toggleLiveMute();
+              }
+              return true;
+            }
+            if (pointInRect(x, y, voiceHits.stopButton)) {
+              if (actions.stopLive) {
+                actions.stopLive();
+              }
+              return true;
+            }
+          }
+          return true;
+        }
+      }
+    }
+
+    // 9. Desktop icons (single click selects, double click opens)
+    for (const icon of desktopIconHits) {
+      if (pointInRect(x, y, icon.rect)) {
+        const now = Date.now();
+        if (
+          lastIconClick &&
+          lastIconClick.id === icon.id &&
+          now - lastIconClick.at <= DOUBLE_CLICK_MS
+        ) {
+          lastIconClick = null;
+          selectedDesktopIcon = icon.id;
+          activateDesktopIcon(icon.id, actions);
+        } else {
+          selectedDesktopIcon = icon.id;
+          lastIconClick = { id: icon.id, at: now };
+        }
+        return true;
+      }
+    }
+
+    selectedDesktopIcon = null;
+    return false;
+  }
+
+  return {
+    id: "win95",
+    name: "Pi 95",
+
+    onActivate() {
+      clippy.resetEntrance(lastFrameTime);
+      lastActivityTime = lastFrameTime;
+    },
+
+    render(ctx: SkinRenderContext) {
+      const { frame, state } = ctx;
+      lastFrameTime = frame.time;
+
+      // Auto-open Voice.exe when pi-live becomes active
+      if (state.live.active && !prevLiveActive) {
+        wm.focusWindow("voice", true);
+      }
+      prevLiveActive = state.live.active;
+
+      // Trigger spring-damped error shake + Mini-BSOD flash on fresh error or retry
+      if (state.lastErrorAt !== undefined && state.lastErrorAt !== prevErrorAt) {
+        prevErrorAt = state.lastErrorAt;
+        triggerErrorShake(state.lastError ?? "Fatal error in PI.EXE");
+      }
+      if (state.retry.active && !prevRetryActive) {
+        triggerErrorShake(
+          state.retry.errorMessage ?? `Retry ${state.retry.attempt}/${state.retry.maxAttempts}...`,
+        );
+      }
+      prevRetryActive = state.retry.active;
+
+      const taskbarHeight = frame.rect.rows >= 14 ? 2 : 1;
+      const desktopRect: Rect = {
+        x: frame.rect.x,
+        y: frame.rect.y,
+        columns: frame.rect.columns,
+        rows: Math.max(1, frame.rect.rows - taskbarHeight),
+      };
+      const taskbarRect: Rect = {
+        x: frame.rect.x,
+        y: frame.rect.y + desktopRect.rows,
+        columns: frame.rect.columns,
+        rows: taskbarHeight,
+      };
+      lastDesktopRect = desktopRect;
+
+      wm.syncDesktopBounds(desktopRect);
+
+      // 1. Teal desktop + optional Starfield screensaver
+      const idleAutoScreensaver =
+        state.phase === "idle" &&
+        !state.live.active &&
+        frame.time - lastActivityTime > IDLE_SCREENSAVER_MS;
+      drawDesktopBackground(
+        frame,
+        desktopRect,
+        starfield,
+        screensaverEnabled || idleAutoScreensaver,
+      );
+
+      // 2. Left-column clickable desktop icons
+      desktopIconHits = drawDesktopIcons(frame, desktopRect, selectedDesktopIcon);
+
+      // 3. Visible windows sorted back-to-front by zIndex
+      const shakeOffsetX = Math.round(shakeSpring.update(frame));
+      const visibleWindows = wm.getVisibleWindows();
+      const activeWin = wm.getActiveWindow();
+
+      piHits = null;
+      voiceHits = null;
+      for (const win of visibleWindows) {
+        renderWindowFrame(ctx, win, desktopRect, activeWin?.id === win.id, shakeOffsetX);
+      }
+
+      // 4. Wireframe zoom animations on minimize/restore
+      wm.renderZoomAnimations(frame);
+
+      // 5. Flying Files overlay if any tool runs > 1.5s
+      const nowMs = Date.now();
+      const longTool = state.activeTools.find(
+        (t) => t.status === "running" && nowMs - t.startedAt >= FLYING_FILES_THRESHOLD_MS,
+      );
+      if (longTool && !state.compaction.active) {
+        renderFlyingFilesOverlay(frame, desktopRect, longTool);
+      }
+
+      // 6. Disk Defragmenter overlay during compaction
+      if (state.compaction.active) {
+        renderDefragOverlay(frame, desktopRect, state);
+      }
+
+      // 7. Mini-BSOD flash badge on fresh errors
+      if (frame.time < bsodUntilTime && bsodMessage.length > 0) {
+        renderMiniBsodBadge(frame, desktopRect, bsodMessage);
+        frame.animate();
+      }
+
+      // 8. Bridged Pi extension overlays & native dialog modals & command palette
+      overlayHits = renderExtensionOverlays(frame, desktopRect, state);
+      dialogHits = state.dialog ? renderDialogModal(frame, desktopRect, state.dialog) : null;
+      renderPaletteModal(frame, desktopRect, state);
+
+      // 9. Floating animated Clippy + pale-yellow speech bubble (always visible above windows)
+      clippyHits = clippy.render(frame, desktopRect, state);
+
+      // 10. Pinned bottom Taskbar
+      const openWinEntries: TaskbarWindowEntry[] = wm.getOpenWindows().map((w) => ({
+        id: w.id,
+        title: w.id === "pi" ? "PI.EXE" : w.id === "voice" ? "Voice.exe" : "TaskMgr.exe",
+        icon: w.icon,
+        minimized: w.minimized,
+        active: activeWin?.id === w.id,
+      }));
+      taskbarHits = drawTaskbar(frame, taskbarRect, openWinEntries, startMenuOpen, state);
+      wm.setTaskbarButtonRects(taskbarHits.windowButtons);
+
+      // 11. Cascading Start Menu above [⊞ Start]
+      startMenuHits = startMenuOpen
+        ? drawStartMenu(frame, taskbarRect.y, START_MENU_ITEMS, startMenuIndex)
+        : null;
+    },
+
+    handleKey(key: Key, state: Readonly<AppState>, actions: SkinActions): boolean {
+      lastActivityTime = lastFrameTime;
+
+      if (key.name === "mouse") {
+        return handleMouseKey(key, state, actions);
+      }
+
+      if (key.event === "release") {
+        return false;
+      }
+
+      // Global Alt+Tab cycles windows
+      if (key.alt && key.name === "tab") {
+        startMenuOpen = false;
+        wm.cycleWindows();
+        return true;
+      }
+
+      // F10 toggles Start Menu
+      if (key.name === "f10") {
+        startMenuOpen = !startMenuOpen;
+        return true;
+      }
+
+      // Ctrl+K opens command palette
+      if (key.ctrl && key.base === "k") {
+        startMenuOpen = false;
+        actions.openPalette();
+        return true;
+      }
+
+      // 1. Start Menu keyboard navigation
+      if (startMenuOpen) {
+        if (key.name === "escape") {
+          startMenuOpen = false;
+          return true;
+        }
+        if (key.name === "up") {
+          startMenuIndex = (startMenuIndex - 1 + START_MENU_ITEMS.length) % START_MENU_ITEMS.length;
+          return true;
+        }
+        if (key.name === "down") {
+          startMenuIndex = (startMenuIndex + 1) % START_MENU_ITEMS.length;
+          return true;
+        }
+        if (key.name === "enter") {
+          const item = START_MENU_ITEMS[startMenuIndex];
+          if (item) {
+            activateStartMenuItem(item.id, actions);
+          }
+          return true;
+        }
+        return false;
+      }
+
+      // 2. Capturing bridged Pi extension overlays receive forwarded raw input
+      const hasCapturingOverlay = state.overlays.some((o) => !o.hidden && !o.nonCapturing);
+      if (hasCapturingOverlay) {
+        const raw = tuiKeyToRawInput(key);
+        if (raw !== null) {
+          actions.forwardInputToPi(raw);
+          return true;
+        }
+        return false;
+      }
+
+      // 3. Native dialog modals
+      if (state.dialog) {
+        if (key.name === "escape") {
+          actions.resolveDialog(state.dialog.kind === "confirm" ? false : undefined);
+          return true;
+        }
+        if (state.dialog.kind === "confirm") {
+          if (key.name === "enter" || key.base === "y") {
+            actions.resolveDialog(
+              key.base === "y" ? true : state.dialog.selectedButton === "confirm",
+            );
+            return true;
+          }
+          if (key.base === "n") {
+            actions.resolveDialog(false);
+            return true;
+          }
+        }
+        if (state.dialog.kind === "select" && key.name === "enter") {
+          actions.resolveDialog(state.dialog.options[state.dialog.selectedIndex]);
+          return true;
+        }
+        if (
+          (state.dialog.kind === "input" || state.dialog.kind === "editor") &&
+          key.name === "enter"
+        ) {
+          actions.resolveDialog(state.dialog.value);
+          return true;
+        }
+        return false;
+      }
+
+      // 4. Desktop icon Enter activation when selected
+      if (selectedDesktopIcon && key.name === "enter") {
+        activateDesktopIcon(selectedDesktopIcon, actions);
+        selectedDesktopIcon = null;
+        return true;
+      }
+
+      // 5. Bridged customEditor forwarding when PI.EXE is active
+      const activeWin = wm.getActiveWindow();
+      if (activeWin?.id === "pi" && state.customEditor) {
+        const raw = tuiKeyToRawInput(key);
+        if (raw !== null) {
+          actions.forwardInputToPi(raw);
+          return true;
+        }
+      }
+
+      // 6. PI.EXE composer & transcript navigation
+      if (activeWin?.id === "pi") {
+        if (key.name === "pageup") {
+          transcriptScrollFromBottom += 6;
+          return true;
+        }
+        if (key.name === "pagedown") {
+          transcriptScrollFromBottom = Math.max(0, transcriptScrollFromBottom - 6);
+          return true;
+        }
+        if (key.name === "escape") {
+          const isBusy =
+            state.phase === "thinking" || state.phase === "streaming" || state.phase === "tool";
+          if (isBusy) {
+            actions.abort();
+            return true;
+          }
+          return false;
+        }
+        if (key.name === "enter" && !key.shift) {
+          const trimmed = state.editorText.trim();
+          if (trimmed.length > 0) {
+            actions.setEditorText("");
+            transcriptScrollFromBottom = 0;
+            if (trimmed.startsWith("/")) {
+              actions.executeCommand(trimmed);
+            } else {
+              actions.submitPrompt(trimmed);
+            }
+          }
+          return true;
+        }
+        if (key.name === "backspace") {
+          if (state.editorText.length > 0) {
+            actions.setEditorText(state.editorText.slice(0, -1));
+          }
+          return true;
+        }
+        if (key.name === "paste" && key.text.length > 0) {
+          actions.setEditorText(state.editorText + key.text);
+          return true;
+        }
+        if (key.name === "char" && !key.ctrl && !key.alt && key.text.length > 0) {
+          actions.setEditorText(state.editorText + key.text);
+          return true;
+        }
+      }
+
+      return false;
+    },
+  };
+}
