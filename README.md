@@ -1,68 +1,49 @@
 # pitui
 
-An animated 60fps terminal UI for [Pi](https://github.com/earendil-works/pi) powered by Vercel Labs' [`tui`](https://github.com/vercel-labs/tui) engine — with full Pi extension, tool, shortcut, MCP, skill, and `pi-live` voice support.
+[![CI](https://github.com/brettinternet/pitui/actions/workflows/ci.yaml/badge.svg)](https://github.com/brettinternet/pitui/actions/workflows/ci.yaml)
 
-## Skins
+Animated terminal UI for [Pi](https://github.com/earendil-works/pi) built with [`tui`](https://github.com/vercel-labs/tui). Full Pi CLI, extension, tool, MCP, skill, and `pi-live` voice support with zero-CPU idle rendering.
 
-- **Modern ("Kinetic Craft")** (`--skin modern`): Spring-driven layout & tool accordions, per-token streaming bloom, 1-row Bayer-dithered aurora telemetry ribbon, gliding command palette, rolling telemetry odometers, spring-sliding inspector drawer, and dual-channel `pi-live` voice waveform.
-- **Retro ("Pi 95")** (`--skin win95`): Draggable pixel-beveled Windows 95/98 desktop micro-OS with Win98 titlebar gradients, Taskbar + Start Menu, animated Clippy wired to Pi + `pi-live`, `Voice.exe` oscilloscope, `TaskMgr.exe`, Flying Files, and Disk Defragmenter compaction.
+### Modern (`--skin modern`)
 
-Live skin switches animate with a CRT collapse + phosphor dot flash into **Pi 95** and a Bayer-dithered diagonal aurora dissolve into **Modern** — with zero-CPU idle rendering when animations settle.
+![Modern Kinetic Craft theme demo](docs/demo-modern.gif)
 
-## Install with mise
+### Pi 95 (`--skin win95`)
+
+![Retro Pi 95 theme demo](docs/demo-win95.gif)
+
+## Install & Run
 
 ```sh
 mise use -g github:brettinternet/pitui
-pitui
+
+pitui                                         # Modern skin (default)
+pitui --skin win95 --model anthropic/opus-5.5 # Pi 95 skin + forwarded Pi flags
+pitui --demo                                  # Interactive offline showcase
 ```
 
-## Task Targets
+Every standard Pi flag, subcommand (`auth`, `list`, `install`, …), slash command, and extension works unchanged. Switch skins live anytime with `Alt+S` or `/skin`.
+
+## Controls
+
+| Key / Command                 | Action                                         |
+| ----------------------------- | ---------------------------------------------- |
+| `Alt+S` / `/skin`             | Hot-swap `modern` ↔ `win95`                    |
+| `Ctrl+K` / `Ctrl+P`           | Command palette                                |
+| `Ctrl+L` / `/live`            | Toggle `pi-live` voice (`Space` to mute)       |
+| `Ctrl+O`                      | Expand / collapse tool accordions              |
+| `Ctrl+B` / `Alt+I`            | Inspector drawer (Modern)                      |
+| `Alt+Tab` / `F10` / `/clippy` | Cycle windows / Start menu / Clippy (Pi 95)    |
+| `Esc` / `Ctrl+C`              | Close overlay, stop voice, abort turn, or quit |
+
+## Development
 
 ```sh
-task init             # Install pinned tools, dependencies, and Git hooks
-task run              # Run pitui against your Pi config & extensions
-task run:modern       # Launch pitui with the Modern Kinetic Craft skin
-task run:win95        # Launch pitui with the Retro Pi 95 + Clippy skin
-task demo:modern      # Interactive Modern showcase (no API key needed)
-task demo:win95       # Interactive Pi 95 + Clippy showcase (no API key needed)
-task ci               # Full security, lint, typecheck, test, and smoke gate
+task init        # Install pinned tools, dependencies, and Git hooks
+task demo:modern # Run interactive Modern showcase
+task demo:win95  # Run interactive Pi 95 showcase
+task docs:demo   # Re-record docs/demo-modern.gif & docs/demo-win95.gif from VHS tapes
+task ci          # Security, lint, typecheck, format, tests, and smoke checks
 ```
 
-## Keyboard Shortcuts
-
-| Shortcut              | Action                                                       |
-| --------------------- | ------------------------------------------------------------ |
-| `Alt+S`               | Hot-swap skin (`modern` ↔ `win95`) with live transition      |
-| `Ctrl+P` / `Ctrl+K`   | Open / close Command Palette                                 |
-| `Ctrl+L`              | Toggle `pi-live` voice mode (simulated duplex in `--demo`)   |
-| `Ctrl+O`              | Expand / collapse all tool call accordions                   |
-| `Alt+I` / `Ctrl+B`    | Toggle Inspector Drawer (Modern)                             |
-| `Alt+Tab`             | Cycle desktop windows (Pi 95)                                |
-| `F10`                 | Toggle Start Menu (Pi 95)                                    |
-| `Space`               | Toggle microphone mute while `pi-live` is active             |
-| `PageUp` / `PageDown` | Scroll transcript                                            |
-| `Escape`              | Close palette/overlay, stop live voice, or abort active turn |
-| `Ctrl+C` / `Ctrl+D`   | Abort turn, clear input, or quit                             |
-
-## Slash Commands
-
-| Command                                   | Description                                               |
-| ----------------------------------------- | --------------------------------------------------------- |
-| `/skin [modern\|win95]`                   | Switch UI skin live with CRT / liquid dissolve transition |
-| `/live`                                   | Start or stop `pi-live` voice conversation                |
-| `/clippy`                                 | Show or hide Clippy (Pi 95)                               |
-| `/drawer [session\|tools\|context\|diff]` | Toggle the Modern inspector drawer                        |
-| `/palette`                                | Open the command palette                                  |
-| `/model [search]`                         | Open Pi model selector                                    |
-| `/thinking`                               | Select thinking level                                     |
-| `/resume`                                 | Resume a previous Pi session                              |
-| `/tree`                                   | Navigate the session tree                                 |
-| `/compact [instructions]`                 | Compact context (odometer drop / Win95 Disk Defragmenter) |
-| `/settings`                               | Open Pi settings selector                                 |
-| `/new`                                    | Start a new session                                       |
-| `/fork`                                   | Fork from an earlier user message                         |
-| `/help`                                   | Show commands and keyboard shortcuts                      |
-| `/quit`                                   | Exit `pitui`                                              |
-| `!cmd` / `!!cmd`                          | Run a shell command via Pi                                |
-
-In `--demo` mode, additional showcase commands are available: `/confirm` (confirmation dialog + Clippy), `/error` (error shake + retry toast), and `/demo tour` (replay the full choreography).
+Demo recordings are reproducible via [`docs/demo-modern.tape`](docs/demo-modern.tape) and [`docs/demo-win95.tape`](docs/demo-win95.tape).

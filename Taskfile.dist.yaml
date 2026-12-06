@@ -100,6 +100,12 @@ tasks:
       - mise exec bun -- bun run src/cli.ts --version
       - mise exec bun -- bun run src/cli.ts --help
 
+  docs:demo:
+    desc: Record README theme demo GIFs with VHS (requires vhs, ffmpeg, ttyd)
+    cmds:
+      - mise exec vhs@0.12.1 ffmpeg@9.0.2 -- vhs docs/demo-modern.tape
+      - mise exec vhs@0.12.1 ffmpeg@9.0.2 -- vhs docs/demo-win95.tape
+
   ci:
     desc: Full local and CI gate (security, static checks, tests, smoke)
     cmds:
