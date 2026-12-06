@@ -1,0 +1,1770 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
+import {
+  type AgentSession,
+  type AgentSessionEvent,
+  type AgentSessionRuntime,
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
+  createCodemodeExtension,
+  createEventBus,
+  createMcpExtension,
+  createToolSearchExtension,
+  type EventBusController,
+  getAgentDir,
+  LoginDialogComponent,
+  ModelSelectorComponent,
+  OAuthSelectorComponent,
+  type KeybindingsManager as PiKeybindingsManagerType,
+  resolveCliModel,
+  SessionManager,
+  SessionSelectorComponent,
+  type SettingsCallbacks,
+  type SettingsConfig,
+  SettingsSelectorComponent,
+  ThemeSelectorComponent,
+  ThinkingSelectorComponent,
+  TreeSelectorComponent,
+} from "@earendil-works/pi-coding-agent";
+import { type Component, matchesKey, type OverlayHandle } from "@earendil-works/pi-tui";
+import { drawBox, text as drawText, type Frame, type Key } from "tui";
+import { blitAnsiLines } from "../bridge/ansi-blit.ts";
+import { tuiKeyToRawInput } from "../bridge/input-adapter.ts";
+import { attachLiveTelemetryBridge } from "../bridge/live-parser.ts";
+import { ShimTUI } from "../bridge/shim-tui.ts";
+import { type AppStore, createAppStore } from "../state/store.ts";
+import type {
+  AppState,
+  DrawerTab,
+  MessageUsage,
+  PaletteItem,
+  Skin,
+  SkinActions,
+  SkinId,
+} from "../state/types.ts";
+import {
+  createExtensionUIContext,
+  type ManagedExtensionUIContext,
+  PiKeybindingsShim,
+} from "./ui-context.ts";
+
+/** Options for bootstrapping `createPiRuntimeBridge`. */
+export interface PiRuntimeBridgeOptions {
+  cwd?: string;
+  agentDir?: string;
+  skin?: SkinId;
+  demo?: boolean;
+  continueSession?: boolean;
+  resume?: string | true;
+  model?: string;
+  provider?: string;
+  thinking?: ThinkingLevel;
+  noSession?: boolean;
+  initialPrompt?: string;
+  onRequestRender?: () => void;
+  onQuit?: () => void;
+  resolveSkin?: (id: SkinId) => Skin;
+  /** Skip initializing the Pi SDK (useful for unit tests and offline demo runs). */
+  skipRuntimeBoot?: boolean;
+}
+
+/** Running Pi + `vercel-labs/tui` bridge instance. */
+export interface PiRuntimeBridge {
+  readonly store: AppStore;
+  readonly tui: ShimTUI;
+  readonly ui: ManagedExtensionUIContext;
+  readonly actions: SkinActions;
+  readonly runtime: AgentSessionRuntime | null;
+  readonly session: AgentSession | null;
+  readonly eventBus: EventBusController;
+  getActiveSkin(): Skin;
+  render(frame: Frame): void;
+  handleKey(key: Key): boolean;
+  handleSessionEvent(event: AgentSessionEvent): void;
+  dispose(): Promise<void>;
+}
+
+const VALID_DRAWER_TABS = new Set<DrawerTab>(["session", "tools", "context", "diff"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function detectGitBranch(cwd: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 1500,
+    }).trim();
+    return out.length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractTextContent(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    }
+  }
+  return parts.join("");
+}
+
+function extractToolResultText(result: unknown): string {
+  if (typeof result === "string") {
+    return result;
+  }
+  if (isRecord(result)) {
+    if ("content" in result) {
+      const text = extractTextContent(result.content);
+      if (text.length > 0) {
+        return text;
+      }
+    }
+    if (typeof result.output === "string") {
+      return result.output;
+    }
+    try {
+      return JSON.stringify(result);
+    } catch {
+      return String(result);
+    }
+  }
+  return "";
+}
+
+function extractMessageUsage(message: unknown): MessageUsage | undefined {
+  if (!isRecord(message) || !isRecord(message.usage)) {
+    return undefined;
+  }
+  const u = message.usage;
+  const costObj = isRecord(u.cost) ? u.cost : undefined;
+  const cost = typeof costObj?.total === "number" ? costObj.total : 0;
+  return {
+    input: typeof u.input === "number" ? u.input : 0,
+    output: typeof u.output === "number" ? u.output : 0,
+    cacheRead: typeof u.cacheRead === "number" ? u.cacheRead : 0,
+    cacheWrite: typeof u.cacheWrite === "number" ? u.cacheWrite : 0,
+    cost,
+  };
+}
+
+function openSessionManager(options: PiRuntimeBridgeOptions, cwd: string): SessionManager {
+  if (options.noSession) {
+    return SessionManager.inMemory(cwd);
+  }
+  if (typeof options.resume === "string" && options.resume.length > 0) {
+    const byId = SessionManager.findById(cwd, options.resume);
+    if (byId) {
+      return SessionManager.open(byId);
+    }
+    if (existsSync(options.resume)) {
+      return SessionManager.open(options.resume);
+    }
+    return SessionManager.continueRecent(cwd);
+  }
+  if (options.continueSession || options.resume === true) {
+    return SessionManager.continueRecent(cwd);
+  }
+  return SessionManager.create(cwd);
+}
+
+/**
+ * Minimal functional fallback skin used until full Modern and Win95 skins are wired.
+ */
+export function createFallbackSkin(id: SkinId = "modern"): Skin {
+  return {
+    id,
+    name: id === "win95" ? "Pi 95 (Fallback)" : "Modern (Fallback)",
+    render({ frame, state }) {
+      const { columns, rows } = frame.rect;
+      if (columns < 10 || rows < 5) {
+        return;
+      }
+
+      const header = ` pi-tui [${state.skin}] | ${state.modelId ?? "no-model"} | ${state.phase} | ${state.gitBranch ?? state.cwd} `;
+      drawText(frame, 0, 0, header.slice(0, columns), { bold: true, inverse: true });
+
+      const composerHeight = 3;
+      const bodyHeight = Math.max(1, rows - 1 - composerHeight);
+
+      // Render transcript tail
+      const lines: string[] = [];
+      for (const item of state.transcript) {
+        if (item.kind === "user") {
+          lines.push(`> ${item.text}`);
+        } else if (item.kind === "assistant") {
+          if (item.thinking.length > 0 && item.thinkingExpanded) {
+            lines.push(`[thinking] ${item.thinking}`);
+          }
+          for (const line of item.text.split("\n")) {
+            lines.push(line);
+          }
+        } else if (item.kind === "tool") {
+          lines.push(
+            `[tool:${item.tool.name}] ${item.tool.status} ${item.tool.argsSummary}`.trim(),
+          );
+        } else if (item.kind === "system") {
+          lines.push(`[${item.level}] ${item.text}`);
+        } else if (item.kind === "compaction") {
+          lines.push(`[compaction] ${item.summary}`);
+        }
+      }
+
+      const visibleLines = lines.slice(-bodyHeight);
+      for (let i = 0; i < visibleLines.length; i++) {
+        drawText(frame, 1, 1 + i, (visibleLines[i] ?? "").slice(0, Math.max(0, columns - 2)));
+      }
+
+      // Composer box
+      const composerY = rows - composerHeight;
+      drawBox(frame.cells, { x: 0, y: composerY, columns, rows: composerHeight });
+      const promptLine = `> ${state.editorText}`;
+      drawText(frame, 2, composerY + 1, promptLine.slice(0, Math.max(0, columns - 4)));
+
+      // Active dialog modal
+      if (state.dialog) {
+        const boxW = Math.min(columns - 4, 60);
+        const boxH = Math.min(rows - 4, 12);
+        const boxX = Math.max(1, Math.floor((columns - boxW) / 2));
+        const boxY = Math.max(1, Math.floor((rows - boxH) / 2));
+        drawBox(frame.cells, { x: boxX, y: boxY, columns: boxW, rows: boxH });
+        drawText(frame, boxX + 2, boxY + 1, state.dialog.title.slice(0, boxW - 4), { bold: true });
+        if (state.dialog.kind === "confirm") {
+          drawText(frame, boxX + 2, boxY + 3, state.dialog.message.slice(0, boxW - 4));
+          drawText(frame, boxX + 2, boxY + 5, "[Enter: Confirm]  [Esc: Cancel]");
+        } else if (state.dialog.kind === "select") {
+          for (let i = 0; i < Math.min(state.dialog.options.length, boxH - 4); i++) {
+            const prefix = i === state.dialog.selectedIndex ? "> " : "  ";
+            drawText(
+              frame,
+              boxX + 2,
+              boxY + 3 + i,
+              `${prefix}${state.dialog.options[i] ?? ""}`.slice(0, boxW - 4),
+              i === state.dialog.selectedIndex ? { inverse: true } : undefined,
+            );
+          }
+        } else {
+          drawText(frame, boxX + 2, boxY + 3, state.dialog.value.slice(0, boxW - 4));
+        }
+      }
+
+      // Active bridged pi-tui overlays
+      for (const overlay of state.overlays) {
+        if (overlay.hidden) {
+          continue;
+        }
+        const ovW = Math.min(columns - 4, 72);
+        const ovH = Math.min(rows - 4, 18);
+        const ovX = Math.max(1, Math.floor((columns - ovW) / 2));
+        const ovY = Math.max(1, Math.floor((rows - ovH) / 2));
+        drawBox(frame.cells, { x: ovX, y: ovY, columns: ovW, rows: ovH });
+        const rendered = overlay.component.render(Math.max(1, ovW - 2));
+        blitAnsiLines(
+          frame,
+          {
+            x: ovX + 1,
+            y: ovY + 1,
+            columns: Math.max(1, ovW - 2),
+            rows: Math.max(1, ovH - 2),
+          },
+          rendered,
+        );
+      }
+    },
+
+    handleKey(key, state, actions) {
+      if (key.name === "enter" && !key.shift && !key.alt && !key.ctrl) {
+        const text = state.editorText.trim();
+        if (text.length > 0) {
+          actions.setEditorText("");
+          actions.submitPrompt(text);
+        }
+        return true;
+      }
+      if (key.name === "backspace") {
+        actions.setEditorText(state.editorText.slice(0, -1));
+        return true;
+      }
+      if (key.name === "char" && !key.ctrl && !key.alt) {
+        const ch = key.text.length > 0 ? key.text : key.base === "space" ? " " : "";
+        if (ch.length > 0) {
+          actions.setEditorText(`${state.editorText}${ch}`);
+          return true;
+        }
+      }
+      return false;
+    },
+  };
+}
+
+/**
+ * Create the Pi SDK runtime bridge wired to `AppStore`, `ShimTUI`, `ExtensionUIContext`,
+ * slash commands, selector overlays, and keyboard shortcuts.
+ */
+export async function createPiRuntimeBridge(
+  options: PiRuntimeBridgeOptions = {},
+): Promise<PiRuntimeBridge> {
+  const cwd = options.cwd ?? process.cwd();
+  const agentDir = options.agentDir ?? getAgentDir();
+  const initialSkinId: SkinId = options.skin ?? "modern";
+  const demoMode = options.demo ?? false;
+
+  const store = createAppStore({
+    skin: initialSkinId,
+    cwd,
+    gitBranch: detectGitBranch(cwd),
+    demoMode,
+  });
+
+  const requestRender = (): void => {
+    options.onRequestRender?.();
+  };
+
+  store.subscribe(() => {
+    requestRender();
+  });
+
+  const tui = new ShimTUI({
+    columns: process.stdout.columns || 100,
+    rows: process.stdout.rows || 32,
+    onRequestRender: () => {
+      requestRender();
+    },
+    onOverlayChange: (overlays) => {
+      store.setOverlays(overlays);
+    },
+    onTitleChange: (title) => {
+      store.setSessionInfo({ title });
+    },
+  });
+
+  const keybindings = new PiKeybindingsShim() as unknown as PiKeybindingsManagerType;
+  const eventBus = createEventBus();
+  const unsubLiveBridge = attachLiveTelemetryBridge(eventBus, store);
+
+  let runtime: AgentSessionRuntime | null = null;
+  let currentSession: AgentSession | null = null;
+  let unsubSessionEvents: (() => void) | null = null;
+  let activeBashToolId: string | null = null;
+  let quitRequested = false;
+
+  const ui = createExtensionUIContext({
+    store,
+    tui,
+    keybindings,
+    getAvailableProviderCount: () => {
+      const models = runtime?.services.modelRuntime.getAvailableSnapshot() ?? [];
+      return new Set(models.map((m) => m.provider)).size || 1;
+    },
+  });
+
+  const resolveSkin = (id: SkinId): Skin => {
+    if (options.resolveSkin) {
+      return options.resolveSkin(id);
+    }
+    return createFallbackSkin(id);
+  };
+
+  let activeSkin: Skin = resolveSkin(initialSkinId);
+  activeSkin.onActivate?.(store.getState());
+
+  const mountSelectorOverlay = (
+    component: Component & { dispose?(): void },
+    overlayOptions?: Parameters<ShimTUI["showOverlay"]>[1],
+  ): { handle: OverlayHandle; close: () => void } => {
+    let closed = false;
+    const handle = tui.showOverlay(component, {
+      width: "80%",
+      maxHeight: "80%",
+      anchor: "center",
+      ...overlayOptions,
+    });
+    const close = (): void => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      handle.hide();
+      component.dispose?.();
+      tui.requestRender();
+    };
+    return { handle, close };
+  };
+
+  const syncSessionMetadata = (session: AgentSession): void => {
+    const model = session.model;
+    store.setSessionInfo({
+      sessionId: session.sessionId,
+      sessionName: session.sessionName,
+      cwd: session.sessionManager.getCwd(),
+      gitBranch: detectGitBranch(session.sessionManager.getCwd()),
+      modelId: model?.id,
+      provider: model?.provider,
+      thinkingLevel: session.thinkingLevel,
+    });
+    if (model?.contextWindow) {
+      store.updateMetrics({ contextWindow: model.contextWindow });
+    }
+    const usage = session.getContextUsage();
+    if (usage) {
+      store.updateMetrics({
+        contextTokens: usage.tokens ?? 0,
+        contextWindow: usage.contextWindow,
+        contextPercent: usage.percent ?? 0,
+      });
+    }
+  };
+
+  const hydrateTranscriptFromSession = (session: AgentSession): void => {
+    const messages = session.messages;
+    if (messages.length === 0) {
+      return;
+    }
+    store.clearTranscript();
+    for (const rawMsg of messages as readonly unknown[]) {
+      if (!isRecord(rawMsg)) {
+        continue;
+      }
+      if (rawMsg.role === "user") {
+        const text = extractTextContent(rawMsg.content);
+        if (text.length > 0) {
+          store.addUserMessage(text);
+        }
+      } else if (rawMsg.role === "assistant") {
+        const text = extractTextContent(rawMsg.content);
+        if (text.length > 0) {
+          store.startAssistantMessage({
+            model: typeof rawMsg.model === "string" ? rawMsg.model : undefined,
+            provider: typeof rawMsg.provider === "string" ? rawMsg.provider : undefined,
+          });
+          store.appendAssistantText(text);
+          store.finishAssistantMessage({ usage: extractMessageUsage(rawMsg) });
+        }
+      }
+    }
+  };
+
+  const handleSessionEvent = (event: AgentSessionEvent): void => {
+    switch (event.type) {
+      case "agent_start":
+        store.setPhase("thinking");
+        store.setWorkingMessage(undefined, true);
+        break;
+
+      case "agent_end":
+        if (!event.willRetry) {
+          store.setWorkingMessage(undefined, false);
+          if (store.getState().activeTools.length === 0) {
+            store.setPhase("idle");
+          }
+        }
+        break;
+
+      case "agent_settled": {
+        store.setWorkingMessage(undefined, false);
+        if (store.getState().activeTools.length === 0) {
+          store.setPhase("idle");
+        }
+        if (currentSession) {
+          const usage = currentSession.getContextUsage();
+          if (usage) {
+            store.updateMetrics({
+              contextTokens: usage.tokens ?? 0,
+              contextWindow: usage.contextWindow,
+              contextPercent: usage.percent ?? 0,
+            });
+          }
+        }
+        break;
+      }
+
+      case "message_start": {
+        const msg = event.message as unknown;
+        if (isRecord(msg) && msg.role === "assistant") {
+          store.startAssistantMessage({
+            model: typeof msg.model === "string" ? msg.model : undefined,
+            provider: typeof msg.provider === "string" ? msg.provider : undefined,
+          });
+        }
+        break;
+      }
+
+      case "message_update": {
+        const ame = event.assistantMessageEvent as AssistantMessageEvent;
+        if (ame.type === "text_delta") {
+          store.appendAssistantText(ame.delta);
+        } else if (ame.type === "thinking_delta") {
+          store.appendAssistantThinking(ame.delta);
+        }
+        break;
+      }
+
+      case "message_end": {
+        const msg = event.message as unknown;
+        if (isRecord(msg) && msg.role === "assistant") {
+          const usage = extractMessageUsage(msg);
+          store.finishAssistantMessage({ usage });
+          if (typeof msg.errorMessage === "string" && msg.errorMessage.length > 0) {
+            store.setError(msg.errorMessage);
+          }
+        }
+        break;
+      }
+
+      case "tool_execution_start":
+        store.startTool({
+          id: event.toolCallId,
+          name: event.toolName,
+          args: isRecord(event.args) ? event.args : {},
+        });
+        break;
+
+      case "tool_execution_update":
+        store.updateTool(event.toolCallId, extractToolResultText(event.partialResult));
+        break;
+
+      case "tool_execution_end":
+        store.finishTool(event.toolCallId, {
+          output: extractToolResultText(event.result),
+          isError: event.isError,
+        });
+        break;
+
+      case "compaction_start":
+        store.startCompaction({ reason: event.reason });
+        break;
+
+      case "compaction_end":
+        store.finishCompaction(
+          event.result?.summary ??
+            (event.aborted ? "Compaction aborted" : (event.errorMessage ?? "Compaction complete")),
+        );
+        break;
+
+      case "auto_retry_start":
+        store.setRetry({
+          active: true,
+          attempt: event.attempt,
+          maxAttempts: event.maxAttempts,
+          delayMs: event.delayMs,
+          errorMessage: event.errorMessage,
+          startedAt: Date.now(),
+        });
+        break;
+
+      case "auto_retry_end":
+        store.clearRetry();
+        if (!event.success && event.finalError) {
+          store.setError(event.finalError);
+        }
+        break;
+
+      case "queue_update":
+        store.setQueue({
+          steering: [...event.steering],
+          followUp: [...event.followUp],
+        });
+        break;
+
+      case "session_info_changed":
+        store.setSessionInfo({ sessionName: event.name });
+        break;
+
+      case "thinking_level_changed":
+        store.setSessionInfo({ thinkingLevel: event.level });
+        break;
+
+      case "bash_execution_update":
+        if (activeBashToolId) {
+          const existing = store
+            .getState()
+            .activeTools.find((tool) => tool.id === activeBashToolId);
+          store.updateTool(activeBashToolId, `${existing?.partialOutput ?? ""}${event.delta}`);
+        }
+        break;
+
+      default:
+        break;
+    }
+  };
+
+  // Selector overlay launchers
+  const openModelSelector = (initialSearch?: string): void => {
+    if (!currentSession || !runtime) {
+      store.pushToast("No active Pi session for /model", "warning");
+      return;
+    }
+    const session = currentSession;
+    const settings = runtime.services.settingsManager;
+    const defaultProvider = settings.getDefaultProvider();
+    const defaultModelId = settings.getDefaultModel();
+    const defaultRef =
+      defaultProvider && defaultModelId
+        ? { provider: defaultProvider, id: defaultModelId }
+        : undefined;
+
+    let closeOverlay: () => void = () => {};
+    const selector = new ModelSelectorComponent(
+      tui,
+      session.model,
+      runtime.services.modelRuntime,
+      session.scopedModels,
+      (model) => {
+        closeOverlay();
+        void session
+          .setModel(model)
+          .then(() => {
+            syncSessionMetadata(session);
+            store.pushToast(`Model: ${model.provider}/${model.id}`, "success");
+          })
+          .catch((error: unknown) => {
+            store.pushToast(`Failed to switch model: ${String(error)}`, "error");
+          });
+      },
+      () => closeOverlay(),
+      initialSearch,
+      (model) => {
+        closeOverlay();
+        void session
+          .setModel(model, { persist: true })
+          .then(() => {
+            syncSessionMetadata(session);
+            store.pushToast(`Default model: ${model.provider}/${model.id}`, "success");
+          })
+          .catch((error: unknown) => {
+            store.pushToast(`Failed to persist model: ${String(error)}`, "error");
+          });
+      },
+      defaultRef,
+    );
+    const mounted = mountSelectorOverlay(selector);
+    closeOverlay = mounted.close;
+  };
+
+  const openThinkingSelector = (): void => {
+    if (!currentSession) {
+      store.pushToast("No active Pi session for /thinking", "warning");
+      return;
+    }
+    const session = currentSession;
+    const available = session.getAvailableThinkingLevels();
+    let closeOverlay: () => void = () => {};
+    const selector = new ThinkingSelectorComponent(
+      session.thinkingLevel,
+      available,
+      (level) => {
+        closeOverlay();
+        session.setThinkingLevel(level);
+        syncSessionMetadata(session);
+        store.pushToast(`Thinking level: ${level}`, "info");
+      },
+      () => closeOverlay(),
+      (level) => {
+        closeOverlay();
+        session.setThinkingLevel(level, { persist: true });
+        syncSessionMetadata(session);
+        store.pushToast(`Default thinking level: ${level}`, "success");
+      },
+      session.settingsManager.getDefaultThinkingLevel(),
+    );
+    const mounted = mountSelectorOverlay(selector);
+    closeOverlay = mounted.close;
+  };
+
+  const openThemeSelector = (): void => {
+    const currentName = ui.theme.name ?? "dark";
+    let closeOverlay: () => void = () => {};
+    const selector = new ThemeSelectorComponent(
+      currentName,
+      (themeName) => {
+        closeOverlay();
+        const result = ui.setTheme(themeName);
+        if (result.success) {
+          store.pushToast(`Theme: ${themeName}`, "success");
+        } else {
+          store.pushToast(result.error ?? `Failed to set theme ${themeName}`, "error");
+        }
+      },
+      () => {
+        ui.setTheme(currentName);
+        closeOverlay();
+      },
+      (previewName) => {
+        ui.setTheme(previewName);
+      },
+    );
+    const mounted = mountSelectorOverlay(selector);
+    closeOverlay = mounted.close;
+  };
+
+  const openSessionSelector = (): void => {
+    if (!currentSession || !runtime) {
+      store.pushToast("No active Pi session for /resume", "warning");
+      return;
+    }
+    const activeRuntime = runtime;
+    const session = currentSession;
+    const sessionCwd = session.sessionManager.getCwd();
+    let closeOverlay: () => void = () => {};
+    const selector = new SessionSelectorComponent(
+      (onProgress) => SessionManager.list(sessionCwd, undefined, onProgress),
+      (onProgress) => SessionManager.listAll(onProgress),
+      (sessionPath) => {
+        closeOverlay();
+        void activeRuntime
+          .switchSession(sessionPath)
+          .then((res) => {
+            if (!res.cancelled) {
+              store.pushToast("Switched session", "success");
+            }
+          })
+          .catch((error: unknown) => {
+            store.pushToast(`Failed to switch session: ${String(error)}`, "error");
+          });
+      },
+      () => closeOverlay(),
+      () => {
+        closeOverlay();
+        actions.quit();
+      },
+      () => tui.requestRender(),
+      { keybindings },
+      session.sessionFile,
+    );
+    const mounted = mountSelectorOverlay(selector);
+    closeOverlay = mounted.close;
+  };
+
+  const openTreeSelector = (): void => {
+    if (!currentSession) {
+      store.pushToast("No active Pi session for /tree", "warning");
+      return;
+    }
+    const session = currentSession;
+    const tree = session.sessionManager.getTree();
+    let closeOverlay: () => void = () => {};
+    const selector = new TreeSelectorComponent(
+      tree,
+      session.sessionManager.getLeafId(),
+      tui.terminal.rows,
+      (entryId) => {
+        closeOverlay();
+        void session
+          .navigateTree(entryId)
+          .then((res) => {
+            if (!res.cancelled) {
+              if (res.editorText) {
+                actions.setEditorText(res.editorText);
+              }
+              hydrateTranscriptFromSession(session);
+              store.pushToast("Navigated session tree", "success");
+            }
+          })
+          .catch((error: unknown) => {
+            store.pushToast(`Tree navigation failed: ${String(error)}`, "error");
+          });
+      },
+      () => closeOverlay(),
+      (entryId, label) => {
+        session.sessionManager.appendLabelChange(entryId, label);
+      },
+    );
+    const mounted = mountSelectorOverlay(selector);
+    closeOverlay = mounted.close;
+  };
+
+  const openSettingsSelector = (): void => {
+    if (!currentSession || !runtime) {
+      store.pushToast("No active Pi session for /settings", "warning");
+      return;
+    }
+    const session = currentSession;
+    const sm = session.settingsManager;
+    const availableModels = runtime.services.modelRuntime.getAvailableSnapshot();
+    const defaultProvider = sm.getDefaultProvider();
+    const defaultModel = sm.getDefaultModel();
+    const config: SettingsConfig = {
+      autoCompact: sm.getCompactionEnabled(),
+      defaultModel:
+        defaultProvider && defaultModel ? `${defaultProvider}/${defaultModel}` : "(none)",
+      currentModel: session.model,
+      availableDefaultModels: availableModels,
+      showImages: sm.getShowImages(),
+      imageWidthCells: sm.getImageWidthCells(),
+      autoResizeImages: sm.getImageAutoResize(),
+      blockImages: sm.getBlockImages(),
+      enableSkillCommands: sm.getEnableSkillCommands(),
+      steeringMode: sm.getSteeringMode(),
+      followUpMode: sm.getFollowUpMode(),
+      transport: sm.getTransport(),
+      sessionShareDestination: sm.getSessionShareDestination(),
+      httpIdleTimeoutMs: sm.getHttpIdleTimeoutMs(),
+      cacheWarmingMode: sm.getCacheWarmingMode(),
+      thinkingLevel: session.thinkingLevel,
+      availableThinkingLevels: session.getAvailableThinkingLevels(),
+      modelThinkingLevels: sm.getAllModelThinkingLevels(),
+      currentTheme: ui.theme.name ?? "dark",
+      terminalTheme: ui.theme.appearance,
+      availableThemes: ui.getAllThemes().map((entry) => entry.name),
+      hideThinkingBlock: sm.getHideThinkingBlock(),
+      mermaidRenderingMode: sm.getMermaidRenderingMode(),
+      collapseChangelog: sm.getCollapseChangelog(),
+      doubleEscapeAction: sm.getDoubleEscapeAction(),
+      treeFilterMode: sm.getTreeFilterMode(),
+      showHardwareCursor: sm.getShowHardwareCursor(),
+      editorPaddingX: sm.getEditorPaddingX(),
+      outputPad: sm.getOutputPad(),
+      autocompleteMaxVisible: sm.getAutocompleteMaxVisible(),
+      quietStartup: sm.getQuietStartup(),
+      defaultProjectTrust: sm.getDefaultProjectTrust(),
+      clearOnShrink: sm.getClearOnShrink(),
+      showTerminalProgress: sm.getShowTerminalProgress(),
+      tuiMode: sm.getTuiMode(),
+      fullscreenExitOutput: sm.getFullscreenExitOutput(),
+      fullscreenScrollbar: sm.getFullscreenScrollbar(),
+      fullscreenCopyOnSelect: sm.getFullscreenCopyOnSelect(),
+      fullscreenWheelScrollLines: sm.getFullscreenWheelScrollLines(),
+      warnings: sm.getWarnings(),
+      notices: sm.getNotices(),
+    };
+
+    let closeOverlay: () => void = () => {};
+    const callbacks: SettingsCallbacks = {
+      onAutoCompactChange: (v) => session.setAutoCompactionEnabled(v),
+      onShowImagesChange: (v) => sm.setShowImages(v),
+      onImageWidthCellsChange: (v) => sm.setImageWidthCells(v),
+      onAutoResizeImagesChange: (v) => sm.setImageAutoResize(v),
+      onBlockImagesChange: (v) => sm.setBlockImages(v),
+      onEnableSkillCommandsChange: (v) => sm.setEnableSkillCommands(v),
+      onSteeringModeChange: (v) => session.setSteeringMode(v),
+      onFollowUpModeChange: (v) => session.setFollowUpMode(v),
+      onTransportChange: (v) => sm.setTransport(v),
+      onSessionShareDestinationChange: (v) => sm.setSessionShareDestination(v),
+      onHttpIdleTimeoutMsChange: (v) => sm.setHttpIdleTimeoutMs(v),
+      onCacheWarmingModeChange: (v) => session.setCacheWarmingMode(v),
+      onModelThinkingLevelChange: (p, m, l) => sm.setModelThinkingLevel(p, m, l),
+      onModelThinkingLevelRemove: (p, m) => sm.removeModelThinkingLevel(p, m),
+      onThemeChange: (t) => {
+        sm.setTheme(t);
+        ui.setTheme(t);
+      },
+      onThemePreview: (t) => {
+        ui.setTheme(t);
+      },
+      onHideThinkingBlockChange: (v) => sm.setHideThinkingBlock(v),
+      onMermaidRenderingModeChange: (v) => sm.setMermaidRenderingMode(v),
+      onCollapseChangelogChange: (v) => sm.setCollapseChangelog(v),
+      onDoubleEscapeActionChange: (v) => sm.setDoubleEscapeAction(v),
+      onTreeFilterModeChange: (v) => sm.setTreeFilterMode(v),
+      onShowHardwareCursorChange: (v) => sm.setShowHardwareCursor(v),
+      onEditorPaddingXChange: (v) => sm.setEditorPaddingX(v),
+      onOutputPadChange: (v) => sm.setOutputPad(v),
+      onAutocompleteMaxVisibleChange: (v) => sm.setAutocompleteMaxVisible(v),
+      onQuietStartupChange: (v) => sm.setQuietStartup(v),
+      onDefaultProjectTrustChange: (v) => sm.setDefaultProjectTrust(v),
+      onClearOnShrinkChange: (v) => sm.setClearOnShrink(v),
+      onShowTerminalProgressChange: (v) => sm.setShowTerminalProgress(v),
+      onTuiModeChange: (v) => sm.setTuiMode(v),
+      onFullscreenExitOutputChange: (v) => sm.setFullscreenExitOutput(v),
+      onFullscreenScrollbarChange: (v) => sm.setFullscreenScrollbar(v),
+      onFullscreenCopyOnSelectChange: (v) => sm.setFullscreenCopyOnSelect(v),
+      onFullscreenWheelScrollLinesChange: (v) => sm.setFullscreenWheelScrollLines(v),
+      onWarningsChange: (v) => sm.setWarnings(v),
+      onNoticeChange: (k, v) => sm.setNotice(k, v),
+      onCancel: () => closeOverlay(),
+    };
+
+    const selector = new SettingsSelectorComponent(config, callbacks);
+    const mounted = mountSelectorOverlay(selector);
+    closeOverlay = mounted.close;
+  };
+
+  const openLoginSelector = (): void => {
+    if (!runtime) {
+      store.pushToast("No active Pi runtime for /login", "warning");
+      return;
+    }
+    const modelRuntime = runtime.services.modelRuntime;
+    const providers = modelRuntime.getProviders().map((provider) => ({
+      id: provider.id,
+      name: provider.name ?? provider.id,
+      authType: "oauth" as const,
+    }));
+
+    let closeSelector: () => void = () => {};
+    const selector = new OAuthSelectorComponent(
+      "login",
+      providers,
+      (providerId) => {
+        closeSelector();
+        let closeDialog: () => void = () => {};
+        const loginDialog = new LoginDialogComponent(tui, providerId, (success, message) => {
+          closeDialog();
+          store.pushToast(
+            message ?? (success ? `Logged in to ${providerId}` : "Login cancelled"),
+            success ? "success" : "warning",
+          );
+        });
+        const mountedDialog = mountSelectorOverlay(loginDialog);
+        closeDialog = mountedDialog.close;
+        loginDialog.showWaiting(`Authenticating with ${providerId}...`);
+      },
+      () => closeSelector(),
+      undefined,
+      tui,
+    );
+    const mounted = mountSelectorOverlay(selector);
+    closeSelector = mounted.close;
+  };
+
+  const buildPaletteItems = (): PaletteItem[] => {
+    const items: PaletteItem[] = [
+      {
+        id: "cmd-skin",
+        label: "Switch Skin (Modern / Pi 95)",
+        category: "View",
+        shortcut: "Alt+S",
+        action: () => actions.switchSkin(store.getState().skin === "modern" ? "win95" : "modern"),
+      },
+      {
+        id: "cmd-model",
+        label: "Select Model",
+        category: "Session",
+        shortcut: "/model",
+        action: () => openModelSelector(),
+      },
+      {
+        id: "cmd-thinking",
+        label: "Select Thinking Level",
+        category: "Session",
+        shortcut: "/thinking",
+        action: () => openThinkingSelector(),
+      },
+      {
+        id: "cmd-resume",
+        label: "Resume Session",
+        category: "Session",
+        shortcut: "/resume",
+        action: () => openSessionSelector(),
+      },
+      {
+        id: "cmd-tree",
+        label: "Session Tree",
+        category: "Session",
+        shortcut: "/tree",
+        action: () => openTreeSelector(),
+      },
+      {
+        id: "cmd-settings",
+        label: "Settings",
+        category: "Config",
+        shortcut: "/settings",
+        action: () => openSettingsSelector(),
+      },
+      {
+        id: "cmd-compact",
+        label: "Compact Context",
+        category: "Session",
+        shortcut: "/compact",
+        action: () => actions.executeCommand("/compact"),
+      },
+      {
+        id: "cmd-new",
+        label: "New Session",
+        category: "Session",
+        shortcut: "/new",
+        action: () => actions.executeCommand("/new"),
+      },
+      {
+        id: "cmd-drawer",
+        label: "Toggle Inspector Drawer",
+        category: "View",
+        shortcut: "/drawer",
+        action: () => actions.toggleDrawer(),
+      },
+      {
+        id: "cmd-clippy",
+        label: "Toggle Clippy",
+        category: "View",
+        shortcut: "/clippy",
+        action: () => actions.toggleClippy?.(),
+      },
+      {
+        id: "cmd-tools",
+        label: "Toggle Tool Output Expansion",
+        category: "View",
+        shortcut: "Ctrl+O",
+        action: () => actions.toggleToolsExpanded(),
+      },
+      {
+        id: "cmd-quit",
+        label: "Quit pi-tui",
+        category: "App",
+        shortcut: "/quit",
+        action: () => actions.quit(),
+      },
+    ];
+
+    if (currentSession) {
+      const extCommands = currentSession.extensionRunner.getRegisteredCommands?.() ?? [];
+      for (const cmd of extCommands) {
+        items.push({
+          id: `ext-cmd-${cmd.name}`,
+          label: `/${cmd.name}`,
+          description: cmd.description,
+          category: "Extension",
+          action: () => actions.executeCommand(`/${cmd.name}`),
+        });
+      }
+    }
+
+    return items;
+  };
+
+  const executeSlashCommand = (rawCommand: string): void => {
+    const trimmed = rawCommand.trim();
+    if (!trimmed.startsWith("/")) {
+      actions.submitPrompt(trimmed);
+      return;
+    }
+
+    const spaceIdx = trimmed.indexOf(" ");
+    const cmdName = (spaceIdx >= 0 ? trimmed.slice(1, spaceIdx) : trimmed.slice(1)).toLowerCase();
+    const cmdArg = spaceIdx >= 0 ? trimmed.slice(spaceIdx + 1).trim() : "";
+
+    switch (cmdName) {
+      case "skin": {
+        const target: SkinId =
+          cmdArg === "modern" || cmdArg === "win95"
+            ? cmdArg
+            : store.getState().skin === "modern"
+              ? "win95"
+              : "modern";
+        actions.switchSkin(target);
+        return;
+      }
+
+      case "clippy":
+        actions.toggleClippy?.();
+        return;
+
+      case "drawer": {
+        const tab = VALID_DRAWER_TABS.has(cmdArg as DrawerTab) ? (cmdArg as DrawerTab) : undefined;
+        actions.toggleDrawer(tab);
+        return;
+      }
+
+      case "palette":
+        actions.openPalette(cmdArg);
+        return;
+
+      case "model":
+        openModelSelector(cmdArg || undefined);
+        return;
+
+      case "thinking":
+        openThinkingSelector();
+        return;
+
+      case "theme":
+        openThemeSelector();
+        return;
+
+      case "resume":
+        openSessionSelector();
+        return;
+
+      case "tree":
+        openTreeSelector();
+        return;
+
+      case "settings":
+        openSettingsSelector();
+        return;
+
+      case "login":
+        openLoginSelector();
+        return;
+
+      case "compact": {
+        if (!currentSession) {
+          store.pushToast("No active Pi session for /compact", "warning");
+          return;
+        }
+        void currentSession.compact(cmdArg || undefined).catch((error: unknown) => {
+          store.pushToast(`Compaction failed: ${String(error)}`, "error");
+        });
+        return;
+      }
+
+      case "new": {
+        if (!runtime) {
+          store.clearTranscript();
+          store.pushToast("Started new local session", "info");
+          return;
+        }
+        void runtime
+          .newSession()
+          .then((res) => {
+            if (!res.cancelled) {
+              store.clearTranscript();
+              store.pushToast("Started new session", "success");
+            }
+          })
+          .catch((error: unknown) => {
+            store.pushToast(`Failed to start new session: ${String(error)}`, "error");
+          });
+        return;
+      }
+
+      case "fork": {
+        if (!currentSession || !runtime) {
+          store.pushToast("No active Pi session for /fork", "warning");
+          return;
+        }
+        const activeRuntime = runtime;
+        const candidates = currentSession.getUserMessagesForForking();
+        if (candidates.length === 0) {
+          store.pushToast("No user messages available to fork", "warning");
+          return;
+        }
+        const labels = candidates.map((entry, idx) => `${idx + 1}. ${entry.text.slice(0, 64)}`);
+        void ui.select("Fork from message", labels).then((selected) => {
+          if (!selected) {
+            return;
+          }
+          const idx = labels.indexOf(selected);
+          const target = candidates[idx];
+          if (!target) {
+            return;
+          }
+          void activeRuntime
+            .fork(target.entryId)
+            .then((res) => {
+              if (!res.cancelled) {
+                store.pushToast("Forked session", "success");
+              }
+            })
+            .catch((error: unknown) => {
+              store.pushToast(`Fork failed: ${String(error)}`, "error");
+            });
+        });
+        return;
+      }
+
+      case "help": {
+        store.addSystemMessage(
+          [
+            "Built-in commands: /skin [modern|win95], /clippy, /drawer [session|tools|context|diff],",
+            "/palette, /model, /thinking, /theme, /resume, /tree, /settings, /compact, /new, /fork,",
+            "/login, /help, /quit, !bash. Shortcuts: Ctrl+K/Ctrl+P palette, Alt+S skin, Ctrl+O tools, Esc abort.",
+          ].join(" "),
+          "info",
+        );
+        return;
+      }
+
+      case "quit":
+      case "exit":
+        actions.quit();
+        return;
+
+      default: {
+        // Forward unknown slash commands to Pi session so extension commands, skills, & templates run.
+        if (!currentSession) {
+          store.pushToast(`Unknown command: /${cmdName}`, "warning");
+          return;
+        }
+        void currentSession.prompt(trimmed).catch((error: unknown) => {
+          store.pushToast(`Command failed: ${String(error)}`, "error");
+        });
+      }
+    }
+  };
+
+  const executeBashCommand = (rawInput: string): void => {
+    const excludeFromContext = rawInput.startsWith("!!");
+    const command = rawInput.slice(excludeFromContext ? 2 : 1).trim();
+    if (command.length === 0) {
+      return;
+    }
+    if (!currentSession) {
+      store.pushToast("No active Pi session for !bash", "warning");
+      return;
+    }
+    const toolId = `bash-${Date.now()}`;
+    activeBashToolId = toolId;
+    store.startTool({ id: toolId, name: "bash", args: { command } });
+
+    let accumulated = "";
+    void currentSession
+      .executeBash(
+        command,
+        (chunk) => {
+          accumulated += chunk;
+          store.updateTool(toolId, accumulated);
+        },
+        { excludeFromContext, id: toolId },
+      )
+      .then((result) => {
+        activeBashToolId = null;
+        store.finishTool(toolId, {
+          output: result.output || accumulated,
+          isError: (result.exitCode ?? 0) !== 0,
+        });
+      })
+      .catch((error: unknown) => {
+        activeBashToolId = null;
+        store.finishTool(toolId, {
+          output: String(error),
+          isError: true,
+        });
+      });
+  };
+
+  const triggerExtensionShortcut = (rawInput: string): boolean => {
+    if (!currentSession) {
+      return false;
+    }
+    const shortcuts = currentSession.extensionRunner.getShortcuts(keybindings.getEffectiveConfig());
+    for (const [shortcutKey, shortcut] of shortcuts) {
+      if (matchesKey(rawInput, shortcutKey)) {
+        const ctx = currentSession.extensionRunner.createContext();
+        void Promise.resolve(shortcut.handler(ctx)).catch((error: unknown) => {
+          store.pushToast(`Shortcut error: ${String(error)}`, "error");
+        });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const actions: SkinActions = {
+    submitPrompt(text) {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) {
+        return;
+      }
+      if (trimmed.startsWith("/")) {
+        executeSlashCommand(trimmed);
+        return;
+      }
+      if (trimmed.startsWith("!")) {
+        executeBashCommand(trimmed);
+        return;
+      }
+
+      store.addUserMessage(trimmed);
+      if (!currentSession) {
+        return;
+      }
+
+      const streamingBehavior = currentSession.isStreaming ? "steer" : undefined;
+      void currentSession.prompt(trimmed, { streamingBehavior }).catch((error: unknown) => {
+        store.setError(error instanceof Error ? error.message : String(error));
+        store.pushToast(error instanceof Error ? error.message : String(error), "error");
+      });
+    },
+
+    abort() {
+      if (currentSession) {
+        if (currentSession.isBashRunning) {
+          currentSession.abortBash();
+        }
+        if (currentSession.isCompacting) {
+          currentSession.abortCompaction();
+        }
+        if (currentSession.isRetrying) {
+          currentSession.abortRetry();
+        }
+        void currentSession.abort();
+      }
+      if (store.getState().phase !== "idle") {
+        store.setPhase("idle");
+        store.setWorkingMessage(undefined, false);
+      }
+    },
+
+    switchSkin(skinId) {
+      if (store.getState().skin === skinId) {
+        return;
+      }
+      activeSkin.onDeactivate?.();
+      activeSkin.dispose?.();
+      store.setSkin(skinId);
+      activeSkin = resolveSkin(skinId);
+      activeSkin.onActivate?.(store.getState());
+      store.pushToast(`Switched skin to ${activeSkin.name}`, "info", 2200);
+      requestRender();
+    },
+
+    toggleDrawer(tab) {
+      store.toggleDrawer(tab);
+    },
+
+    openPalette(initialQuery = "") {
+      store.openPalette(buildPaletteItems(), initialQuery);
+    },
+
+    closePalette() {
+      store.closePalette();
+    },
+
+    executeCommand(command) {
+      executeSlashCommand(command);
+    },
+
+    toggleToolsExpanded() {
+      store.setToolsExpanded(!store.getState().toolsExpanded);
+    },
+
+    toggleToolExpanded(toolId) {
+      store.toggleToolExpanded(toolId);
+    },
+
+    toggleThinkingExpanded(itemId) {
+      store.toggleThinkingExpanded(itemId);
+    },
+
+    setEditorText(text) {
+      ui.setEditorText(text);
+    },
+
+    resolveDialog(value) {
+      ui.resolveDialog(value);
+    },
+
+    dismissToast(id) {
+      store.dismissToast(id);
+    },
+
+    toggleLiveMute() {
+      const live = store.getState().live;
+      if (live.active) {
+        store.updateLiveState({ muted: !live.muted, phase: !live.muted ? "muted" : "listening" });
+      }
+    },
+
+    stopLive() {
+      if (store.getState().live.active) {
+        if (!triggerExtensionShortcut("\x0c")) {
+          store.updateLiveState({ active: false });
+        }
+      }
+    },
+
+    startLive() {
+      if (!triggerExtensionShortcut("\x0c")) {
+        actions.executeCommand("/live");
+      }
+    },
+
+    toggleClippy() {
+      const visible = !store.getState().clippyVisible;
+      store.setClippy({ visible });
+      store.pushToast(visible ? "Clippy enabled" : "Clippy hidden", "info", 2000);
+    },
+
+    forwardInputToPi(rawInput) {
+      tui.dispatchInput(rawInput);
+      ui.syncCustomEditorTelemetry();
+    },
+
+    forwardMouseToPi(event, component) {
+      tui.dispatchMouse(event, component);
+    },
+
+    quit() {
+      if (quitRequested) {
+        return;
+      }
+      quitRequested = true;
+      options.onQuit?.();
+    },
+  };
+
+  const handleDialogKey = (key: Key, state: Readonly<AppState>): boolean => {
+    const dialog = state.dialog;
+    if (!dialog) {
+      return false;
+    }
+    if (key.name === "escape") {
+      actions.resolveDialog(dialog.kind === "confirm" ? false : undefined);
+      return true;
+    }
+
+    if (dialog.kind === "confirm") {
+      if (key.name === "enter") {
+        actions.resolveDialog(dialog.selectedButton === "confirm");
+        return true;
+      }
+      if (key.name === "left" || key.name === "right" || key.name === "tab") {
+        store.setDialog({
+          ...dialog,
+          selectedButton: dialog.selectedButton === "confirm" ? "cancel" : "confirm",
+        });
+        return true;
+      }
+      if (key.name === "char" && key.base.toLowerCase() === "y") {
+        actions.resolveDialog(true);
+        return true;
+      }
+      if (key.name === "char" && key.base.toLowerCase() === "n") {
+        actions.resolveDialog(false);
+        return true;
+      }
+      return true;
+    }
+
+    if (dialog.kind === "select") {
+      if (key.name === "up") {
+        const next = Math.max(0, dialog.selectedIndex - 1);
+        store.setDialog({ ...dialog, selectedIndex: next });
+        return true;
+      }
+      if (key.name === "down") {
+        const next = Math.min(Math.max(0, dialog.options.length - 1), dialog.selectedIndex + 1);
+        store.setDialog({ ...dialog, selectedIndex: next });
+        return true;
+      }
+      if (key.name === "enter") {
+        actions.resolveDialog(dialog.options[dialog.selectedIndex]);
+        return true;
+      }
+      return true;
+    }
+
+    // input / editor
+    if (key.name === "enter" && (dialog.kind === "input" || key.ctrl)) {
+      actions.resolveDialog(dialog.value);
+      return true;
+    }
+    if (key.name === "enter" && dialog.kind === "editor") {
+      store.setDialog({ ...dialog, value: `${dialog.value}\n` });
+      return true;
+    }
+    if (key.name === "backspace") {
+      store.setDialog({ ...dialog, value: dialog.value.slice(0, -1) });
+      return true;
+    }
+    if (key.name === "char" && !key.ctrl && !key.alt) {
+      const ch = key.text.length > 0 ? key.text : key.base === "space" ? " " : "";
+      if (ch.length > 0) {
+        store.setDialog({ ...dialog, value: `${dialog.value}${ch}` });
+      }
+      return true;
+    }
+    return true;
+  };
+
+  const handleKey = (key: Key): boolean => {
+    const state = store.getState();
+    const rawInput = tuiKeyToRawInput(key);
+
+    // 1. Active dialog takes priority
+    if (state.dialog) {
+      return activeSkin.handleKey(key, state, actions) || handleDialogKey(key, state);
+    }
+
+    // 2. Active capturing overlay receives raw VT input directly
+    if (rawInput && tui.hasOverlay()) {
+      const hasCapturing = tui
+        .getOverlays()
+        .some((overlay) => !overlay.hidden && !overlay.nonCapturing);
+      if (hasCapturing) {
+        if (tui.dispatchInput(rawInput)) {
+          return true;
+        }
+      }
+    }
+
+    // 3. Global shortcuts
+    if (key.ctrl && !key.alt && key.name === "char") {
+      const base = key.base.toLowerCase();
+      if (base === "c") {
+        if (currentSession?.isStreaming || state.phase === "streaming" || state.phase === "tool") {
+          actions.abort();
+        } else if (state.editorText.length > 0) {
+          actions.setEditorText("");
+        } else {
+          actions.quit();
+        }
+        return true;
+      }
+      if (base === "d" && state.editorText.length === 0) {
+        actions.quit();
+        return true;
+      }
+      if (base === "o") {
+        actions.toggleToolsExpanded();
+        return true;
+      }
+      if (base === "p" || base === "k") {
+        if (state.palette.open) {
+          actions.closePalette();
+        } else {
+          actions.openPalette();
+        }
+        return true;
+      }
+      if (base === "l") {
+        if (rawInput && triggerExtensionShortcut(rawInput)) {
+          return true;
+        }
+        if (state.live.active) {
+          actions.stopLive?.();
+        } else {
+          openModelSelector();
+        }
+        return true;
+      }
+    }
+
+    if (key.alt && !key.ctrl && key.name === "char" && key.base.toLowerCase() === "s") {
+      actions.switchSkin(state.skin === "modern" ? "win95" : "modern");
+      return true;
+    }
+
+    if (key.name === "escape" && !key.ctrl && !key.alt) {
+      if (state.palette.open) {
+        actions.closePalette();
+        return true;
+      }
+      if (tui.hasOverlay()) {
+        tui.hideOverlay();
+        return true;
+      }
+      if (currentSession?.isStreaming || state.phase !== "idle") {
+        actions.abort();
+        return true;
+      }
+    }
+
+    // 4. Registered extension shortcuts
+    if (rawInput && triggerExtensionShortcut(rawInput)) {
+      return true;
+    }
+
+    // 5. Mounted custom editor (e.g., LiveVisualizer or VimEditor)
+    if (rawInput && state.customEditor?.handleInput) {
+      state.customEditor.handleInput(rawInput);
+      ui.syncCustomEditorTelemetry();
+      tui.requestRender();
+      return true;
+    }
+
+    // 6. Delegate to active skin
+    if (activeSkin.handleKey(key, state, actions)) {
+      return true;
+    }
+
+    // 7. Forward remaining raw input to any extension onTerminalInput listeners
+    if (rawInput) {
+      return tui.dispatchInput(rawInput);
+    }
+
+    return false;
+  };
+
+  const bindSession = async (session: AgentSession): Promise<void> => {
+    unsubSessionEvents?.();
+    unsubSessionEvents = null;
+    currentSession = session;
+
+    syncSessionMetadata(session);
+    hydrateTranscriptFromSession(session);
+
+    await session.bindExtensions({
+      uiContext: ui,
+      mode: "tui",
+      commandContextActions: {
+        waitForIdle: () => session.waitForIdle(),
+        newSession: async (opts) => {
+          if (!runtime) {
+            return { cancelled: true };
+          }
+          return runtime.newSession(opts);
+        },
+        fork: async (entryId, opts) => {
+          if (!runtime) {
+            return { cancelled: true };
+          }
+          return runtime.fork(entryId, opts);
+        },
+        navigateTree: async (targetId, opts) => {
+          const res = await session.navigateTree(targetId, opts);
+          return { cancelled: res.cancelled };
+        },
+        switchSession: async (sessionPath, opts) => {
+          if (!runtime) {
+            return { cancelled: true };
+          }
+          return runtime.switchSession(sessionPath, opts);
+        },
+        reload: () => session.reload(),
+      },
+      abortHandler: () => {
+        actions.abort();
+      },
+      shutdownHandler: () => {
+        actions.quit();
+      },
+      onError: (err) => {
+        store.pushToast(`Extension error (${err.extensionPath}): ${err.error}`, "error");
+      },
+    });
+
+    unsubSessionEvents = session.subscribe(handleSessionEvent);
+    syncSessionMetadata(session);
+  };
+
+  if (!demoMode && !options.skipRuntimeBoot) {
+    const initialSessionManager = openSessionManager(options, cwd);
+
+    runtime = await createAgentSessionRuntime(
+      async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager, sessionStartEvent }) => {
+        const services = await createAgentSessionServices({
+          cwd: targetCwd,
+          agentDir: targetAgentDir,
+          resourceLoaderOptions: {
+            eventBus,
+            extensionFactories: [
+              createCodemodeExtension(),
+              createToolSearchExtension(),
+              createMcpExtension(),
+            ],
+          },
+        });
+
+        let resolvedModel: ReturnType<typeof resolveCliModel>["model"];
+        let resolvedThinking = options.thinking;
+        if (options.model || options.provider) {
+          const cliModel = resolveCliModel({
+            cliProvider: options.provider,
+            cliModel: options.model,
+            cliThinking: options.thinking,
+            modelRuntime: services.modelRuntime,
+          });
+          if (cliModel.model) {
+            resolvedModel = cliModel.model;
+          }
+          if (cliModel.thinkingLevel) {
+            resolvedThinking = cliModel.thinkingLevel;
+          }
+          if (cliModel.warning) {
+            store.pushToast(cliModel.warning, "warning");
+          }
+          if (cliModel.error) {
+            store.pushToast(cliModel.error, "error");
+          }
+        }
+
+        const result = await createAgentSessionFromServices({
+          services,
+          sessionManager,
+          sessionStartEvent,
+          model: resolvedModel,
+          thinkingLevel: resolvedThinking,
+        });
+
+        return {
+          ...result,
+          services,
+          diagnostics: services.diagnostics,
+        };
+      },
+      {
+        cwd,
+        agentDir,
+        sessionManager: initialSessionManager,
+      },
+    );
+
+    runtime.setBeforeSessionInvalidate(() => {
+      unsubSessionEvents?.();
+      unsubSessionEvents = null;
+      ui.setEditorComponent(undefined);
+      ui.setHeader(undefined);
+      ui.setFooter(undefined);
+    });
+    runtime.setRebindSession(bindSession);
+
+    await bindSession(runtime.session);
+
+    if (options.initialPrompt && options.initialPrompt.trim().length > 0) {
+      actions.submitPrompt(options.initialPrompt);
+    }
+  } else if (demoMode) {
+    store.setSessionInfo({
+      modelId: "demo/pi-tui",
+      provider: "demo",
+      thinkingLevel: "medium",
+      title: "pi-tui (demo)",
+    });
+    store.addSystemMessage(
+      "Demo mode active. Try /skin win95, /skin modern, /palette, /drawer, /clippy, or /help.",
+      "info",
+    );
+  }
+
+  return {
+    store,
+    tui,
+    ui,
+    actions,
+    get runtime() {
+      return runtime;
+    },
+    get session() {
+      return currentSession;
+    },
+    eventBus,
+
+    getActiveSkin() {
+      return activeSkin;
+    },
+
+    render(frame: Frame) {
+      if (frame.rect.columns !== tui.terminal.columns || frame.rect.rows !== tui.terminal.rows) {
+        tui.resize(frame.rect.columns, frame.rect.rows);
+      }
+      store.pruneToasts();
+      activeSkin.render({
+        frame,
+        state: store.getState(),
+        actions,
+      });
+    },
+
+    handleKey,
+    handleSessionEvent,
+
+    async dispose() {
+      unsubSessionEvents?.();
+      unsubSessionEvents = null;
+      unsubLiveBridge();
+      activeSkin.onDeactivate?.();
+      activeSkin.dispose?.();
+      ui.dispose();
+      if (runtime) {
+        await runtime.dispose();
+        runtime = null;
+      }
+      currentSession = null;
+    },
+  };
+}
