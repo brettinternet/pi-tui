@@ -2,6 +2,11 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Args as PiParsedArgs } from "@earendil-works/pi-coding-agent";
+import {
+  buildPituiResumeArgv,
+  createProgramResumeReporter,
+  resolvePituiCommandPrefix,
+} from "./runtime/program-resume.ts";
 import type { PiRuntimeBridgeOptions } from "./runtime/session-bridge.ts";
 import type { Skin, SkinId } from "./state/types.ts";
 import { VERSION } from "./version.ts";
@@ -413,6 +418,9 @@ export interface RunPituiOptions extends Partial<CliArgs> {
  * ensuring terminal restoration and `runtime.dispose()` on exit.
  */
 export async function runPitui(options: RunPituiOptions = {}): Promise<number> {
+  // Capture and immediately strip OSC7577_TOKEN before spawning any child processes or extensions.
+  const resumeReporter = createProgramResumeReporter();
+
   if (options.cwd) {
     process.chdir(resolve(expandTildePath(options.cwd)));
   }
@@ -449,6 +457,9 @@ export async function runPitui(options: RunPituiOptions = {}): Promise<number> {
   }
 
   let app: ReturnType<typeof runApp> | null = null;
+  let userQuit = false;
+  let terminatedBySignal = false;
+
   const bridgeOptions = buildBridgeOptionsFromPiArgs(parsed, {
     cwd: options.cwd ? resolve(expandTildePath(options.cwd)) : undefined,
     agentDir: agentDirResult.agentDir,
@@ -459,11 +470,50 @@ export async function runPitui(options: RunPituiOptions = {}): Promise<number> {
       app?.redraw();
     },
     onQuit: () => {
+      userQuit = true;
       app?.stop();
     },
   });
 
   const bridge = await createPiRuntimeBridge(bridgeOptions);
+  const commandPrefix = resolvePituiCommandPrefix();
+  const resolvedSessionDir = parsed.sessionDir
+    ? resolve(expandTildePath(parsed.sessionDir))
+    : undefined;
+
+  const reportCurrentResumeState = (reportOpts?: { force?: boolean }): void => {
+    if (!resumeReporter.isEnabled()) {
+      return;
+    }
+    const state = bridge.store.getState();
+    const argv = buildPituiResumeArgv({
+      commandPrefix,
+      skin: state.skin,
+      demo: options.demo ?? false,
+      sessionFile: bridge.session?.sessionFile,
+      noSession: parsed.noSession,
+      agentDir: agentDirResult.agentDir,
+      sessionDir: resolvedSessionDir,
+      offline: parsed.offline,
+      noExtensions: parsed.noExtensions,
+      noMcp: parsed.noMcp,
+      noSkills: parsed.noSkills,
+      noPromptTemplates: parsed.noPromptTemplates,
+      noThemes: parsed.noThemes,
+      noContextFiles: parsed.noContextFiles,
+      noTools: parsed.noTools,
+      noBuiltinTools: parsed.noBuiltinTools,
+      tools: parsed.tools,
+      excludeTools: parsed.excludeTools,
+      extensions: parsed.extensions,
+      skills: parsed.skills,
+      promptTemplates: parsed.promptTemplates,
+      themes: parsed.themes,
+      useTheme: parsed.useTheme,
+      models: parsed.models,
+    });
+    resumeReporter.report({ argv, cwd: state.cwd }, reportOpts);
+  };
 
   app = runApp({
     mouse: true,
@@ -476,15 +526,44 @@ export async function runPitui(options: RunPituiOptions = {}): Promise<number> {
     },
   });
 
-  const handleSignal = (): void => {
+  reportCurrentResumeState();
+  const unsubResume = resumeReporter.isEnabled()
+    ? bridge.store.subscribe(() => {
+        reportCurrentResumeState();
+      })
+    : null;
+
+  const handleTerminationSignal = (): void => {
+    terminatedBySignal = true;
     app?.stop();
   };
-  process.once("SIGTERM", handleSignal);
-
+  const handleContinueSignal = (): void => {
+    reportCurrentResumeState({ force: true });
+  };
+  process.once("SIGTERM", handleTerminationSignal);
   try {
-    return await app.done();
+    process.once("SIGHUP", handleTerminationSignal);
+    process.on("SIGCONT", handleContinueSignal);
+  } catch {
+    // Ignore on platforms without POSIX SIGHUP/SIGCONT.
+  }
+
+  let exitCode = 1;
+  try {
+    exitCode = await app.done();
+    return exitCode;
   } finally {
-    process.off("SIGTERM", handleSignal);
+    unsubResume?.();
+    process.off("SIGTERM", handleTerminationSignal);
+    try {
+      process.off("SIGHUP", handleTerminationSignal);
+      process.off("SIGCONT", handleContinueSignal);
+    } catch {
+      // Ignore on platforms without POSIX SIGHUP/SIGCONT.
+    }
+    if (userQuit && !terminatedBySignal && exitCode === 0) {
+      resumeReporter.clear();
+    }
     await bridge.dispose();
   }
 }

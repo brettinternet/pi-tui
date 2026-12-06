@@ -164,7 +164,7 @@ export function parseReleaseArgs(argv: readonly string[]): ReleaseCommand {
 export function readPackageVersion(rootDir: string): string {
   const pkgPath = join(rootDir, "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as { version?: string };
-  return normalizeVersion(pkg.version ?? "0.2.0");
+  return normalizeVersion(pkg.version ?? "0.3.0");
 }
 
 function collectMatchingFiles(

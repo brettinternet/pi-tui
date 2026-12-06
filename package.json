@@ -1,6 +1,6 @@
 {
   "name": "pitui",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Animated terminal UI for Pi built with Vercel tui — featuring Modern Kinetic Craft and Retro Pi 95 + Clippy skins",
   "type": "module",
   "license": "MIT",
