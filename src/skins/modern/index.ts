@@ -2,6 +2,7 @@ import { type Frame, type Key, matchesShortcut, paint, split } from "tui";
 import { tuiKeyToRawInput } from "../../bridge/input-adapter.ts";
 import type { AppState, Skin, SkinActions, SkinRenderContext } from "../../state/types.ts";
 import {
+  createAutocompletePopup,
   createComposerController,
   createInspectorDrawer,
   createModalController,
@@ -25,6 +26,7 @@ export function createModernSkin(): Skin {
   const drawer = createInspectorDrawer();
   const footer = createTelemetryFooter();
   const composer = createComposerController();
+  const autocompletePopup = createAutocompletePopup();
   const palette = createPaletteController();
   const modals = createModalController();
   const toasts = createToastStack();
@@ -114,7 +116,16 @@ export function createModernSkin(): Skin {
         footer.render(frame, footerRect, state, accent);
       }
 
-      // 6. Floating layers (toasts -> extension overlays -> extension dialogs -> command palette)
+      // 6. Floating layers (autocomplete -> toasts -> extension overlays -> extension dialogs -> command palette)
+      if (
+        ribbonRect &&
+        state.autocomplete.open &&
+        !modalCapturing &&
+        !state.live.active &&
+        !state.customEditor
+      ) {
+        autocompletePopup.render(frame, state, ribbonRect.y, accent);
+      }
       toasts.render(frame, state);
       modals.renderOverlays(frame, state.overlays, accent);
       if (state.dialog) {
@@ -149,6 +160,9 @@ export function createModernSkin(): Skin {
           return transcript.scrollBy(3);
         }
         if (m.action === "press" && m.button === "left") {
+          if (autocompletePopup.handleClick(m.x, m.y, actions)) {
+            return true;
+          }
           if (toasts.handleClick(m.x, m.y, actions)) {
             return true;
           }
@@ -249,6 +263,11 @@ export function createModernSkin(): Skin {
         }
       }
 
+      // 9. Native Modern composer editing
+      if (!state.live.active) {
+        return composer.handleKey(key, state, actions);
+      }
+
       return false;
     },
 
@@ -271,6 +290,7 @@ export function createModernSkin(): Skin {
       drawer.reset();
       footer.reset();
       composer.reset();
+      autocompletePopup.reset();
       palette.reset();
       toasts.reset();
       lastFrame = null;

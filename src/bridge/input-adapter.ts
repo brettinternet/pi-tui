@@ -39,6 +39,35 @@ const TILDE_CODE: Record<string, number> = {
   f12: 24,
 };
 
+const MAC_ALT_BASE_MAP: Record<string, string> = {
+  π: "p",
+  ß: "s",
+  "®": "r",
+  ˆ: "i",
+  "¬": "l",
+  "˜": "n",
+  "˚": "k",
+  "†": "t",
+  œ: "q",
+  "∑": "w",
+  "´": "e",
+  "¥": "y",
+  "¨": "u",
+  ø: "o",
+  å: "a",
+  "∂": "d",
+  ƒ: "f",
+  "©": "g",
+  "˙": "h",
+  "∆": "j",
+  Ω: "z",
+  "≈": "x",
+  ç: "c",
+  "√": "v",
+  "∫": "b",
+  µ: "m",
+};
+
 const SS3_FN_FINAL: Record<string, string> = {
   f1: "P",
   f2: "Q",
@@ -153,7 +182,8 @@ export function tuiKeyToRawInput(key: Key): string | null {
         if (baseChar.length === 0) {
           return null;
         }
-        const lower = baseChar.toLowerCase();
+        const rawLower = baseChar.toLowerCase();
+        const lower = key.alt ? (MAC_ALT_BASE_MAP[rawLower] ?? rawLower) : rawLower;
         const code = lower.charCodeAt(0);
 
         if (key.ctrl && !key.alt && !key.shift) {

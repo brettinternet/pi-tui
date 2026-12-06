@@ -1099,6 +1099,121 @@ export function renderExtensionOverlays(
   return hits;
 }
 
+/** Interactive hitboxes for the Win95 slash-command autocomplete dropdown. */
+export interface AutocompleteDropdownHits {
+  boxRect: Rect;
+  rows: Array<{ index: number; rect: Rect }>;
+}
+
+/**
+ * Render a classic Win95 dropdown listbox above PI.EXE's composer for slash-command
+ * and `@file` autocomplete suggestions.
+ */
+export function renderAutocompleteDropdown(
+  frame: Frame,
+  composerRect: Rect,
+  desktop: Rect,
+  state: Readonly<AppState>,
+): AutocompleteDropdownHits | null {
+  const ac = state.autocomplete;
+  if (!ac.open || ac.items.length === 0) {
+    return null;
+  }
+
+  const maxVisible = Math.max(1, Math.min(7, composerRect.y - desktop.y - 3, ac.items.length));
+  if (maxVisible <= 0) {
+    return null;
+  }
+
+  const scrollStart = Math.max(
+    0,
+    Math.min(
+      ac.items.length - maxVisible,
+      ac.selectedIndex >= maxVisible ? ac.selectedIndex - maxVisible + 1 : 0,
+    ),
+  );
+
+  const w = Math.max(26, Math.min(composerRect.columns, desktop.columns - 4));
+  const h = maxVisible + 3; // top border + items + status strip + bottom border
+  const x = clamp(
+    composerRect.x,
+    desktop.x + 1,
+    Math.max(desktop.x + 1, desktop.x + desktop.columns - w - 1),
+  );
+  const y = Math.max(desktop.y + 1, composerRect.y - h);
+  const boxRect: Rect = { x, y, columns: w, rows: h };
+
+  drawDropShadow(frame, boxRect, desktop);
+  drawBevelBox(frame, boxRect, {
+    sunken: false,
+    fillBg: WIN95.windowBg,
+    fillFg: WIN95.windowText,
+  });
+
+  const isSlash = ac.prefix.startsWith("/") && !state.editorText.trimStart().includes(" ");
+  const rows: Array<{ index: number; rect: Rect }> = [];
+
+  for (let i = 0; i < maxVisible; i++) {
+    const itemIdx = scrollStart + i;
+    const item = ac.items[itemIdx];
+    if (!item) {
+      break;
+    }
+    const selected = itemIdx === ac.selectedIndex;
+    const rowRect: Rect = { x: boxRect.x + 1, y: boxRect.y + 1 + i, columns: w - 2, rows: 1 };
+    const fg = selected ? WIN95.selectionFg : WIN95.windowText;
+    const bg = selected ? WIN95.selectionBg : WIN95.windowBg;
+    paint(frame, rowRect, { fg, bg });
+
+    const labelStr = isSlash ? `/${item.label}` : item.label;
+    const maxLabel = Math.max(6, Math.min(rowRect.columns - 2, 22));
+    const shownLabel = truncate(labelStr, maxLabel);
+    const afterLabel = text(
+      frame,
+      rowRect.x + 1,
+      rowRect.y,
+      shownLabel,
+      { fg, bg, bold: selected },
+      rowRect,
+    );
+
+    if (item.description && afterLabel + 2 < rowRect.x + rowRect.columns) {
+      const descAvail = rowRect.x + rowRect.columns - afterLabel - 2;
+      text(
+        frame,
+        afterLabel + 1,
+        rowRect.y,
+        truncate(item.description, descAvail),
+        { fg: selected ? WIN95.selectionFg : WIN95.textMuted, bg },
+        rowRect,
+      );
+    }
+    rows.push({ index: itemIdx, rect: rowRect });
+  }
+
+  // Bottom Win95 gray status strip
+  const statusRect: Rect = {
+    x: boxRect.x + 1,
+    y: boxRect.y + boxRect.rows - 2,
+    columns: Math.max(1, w - 2),
+    rows: 1,
+  };
+  paint(frame, statusRect, { fg: WIN95.text, bg: WIN95.face });
+  text(
+    frame,
+    statusRect.x + 1,
+    statusRect.y,
+    truncate(
+      `${ac.selectedIndex + 1}/${ac.items.length}  [Tab] Complete  [Enter] ${isSlash ? "Run" : "Select"}`,
+      Math.max(1, statusRect.columns - 2),
+    ),
+    { fg: WIN95.text, bg: WIN95.face },
+    statusRect,
+  );
+
+  return { boxRect, rows };
+}
+
 /**
  * Render the Command Palette as a classic Win95 "Run..." dialog.
  */

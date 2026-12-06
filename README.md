@@ -34,12 +34,15 @@ Full mouse support works alongside the keyboard: click tool cards, code `Copy` p
 | Key / Command                 | Action                                                                                        |
 | ----------------------------- | --------------------------------------------------------------------------------------------- |
 | `Alt+S` / `/skin`             | Hot-swap `modern` ↔ `win95`                                                                   |
-| `Ctrl+K` / `Ctrl+P`           | Command palette                                                                               |
+| `Ctrl+K`                      | Command palette                                                                               |
+| `/` + `Tab` / `Enter`         | Slash-command & argument autocomplete (Pi, extensions, templates, skills, `@file`)            |
 | `Ctrl+L` / `/live`            | Toggle [`pi-live-codex`](https://www.npmjs.com/package/pi-live-codex) voice (`Space` to mute) |
 | `Ctrl+O`                      | Expand / collapse tool accordions                                                             |
 | `Ctrl+B` / `Alt+I`            | Inspector drawer (Modern)                                                                     |
 | `Alt+Tab` / `F10` / `/clippy` | Cycle windows / Start menu / Clippy (Pi 95)                                                   |
 | `Esc` / `Ctrl+C`              | Close overlay, stop voice, abort turn, or quit                                                |
+
+Pi keybindings from `~/.pi/agent/keybindings.json` (model selector, model/thinking cycling, session shortcuts, list navigation) are honored automatically.
 
 ## Development
 

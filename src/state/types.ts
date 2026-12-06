@@ -182,6 +182,21 @@ export interface PaletteState {
   items: PaletteItem[];
 }
 
+/** Single suggestion inside the composer slash-command / `@file` autocomplete popup. */
+export interface AutocompleteSuggestion {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+/** State of the composer slash-command & argument autocomplete popup. */
+export interface AutocompleteState {
+  open: boolean;
+  prefix: string;
+  selectedIndex: number;
+  items: AutocompleteSuggestion[];
+}
+
 /** Native modal dialogs requested by Pi extensions via ExtensionUIContext. */
 export type DialogModalState =
   | {
@@ -308,6 +323,7 @@ export interface AppState {
   toasts: ToastItem[];
   drawer: DrawerState;
   palette: PaletteState;
+  autocomplete: AutocompleteState;
   dialog: DialogModalState | null;
   overlays: ExtensionOverlayEntry[];
   widgets: ExtensionWidgetEntry[];
@@ -335,6 +351,7 @@ export interface SkinActions {
   toggleToolExpanded(toolId: string): void;
   toggleThinkingExpanded(itemId: string): void;
   setEditorText(text: string): void;
+  selectAutocomplete?(index: number): void;
   resolveDialog(value: unknown): void;
   dismissToast(id: string): void;
   toggleLiveMute?(): void;

@@ -2,6 +2,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import type {
   AgentPhase,
   AppState,
+  AutocompleteSuggestion,
   DialogModalState,
   DrawerState,
   DrawerTab,
@@ -191,6 +192,12 @@ function createInitialState(initial: Partial<AppState> = {}): AppState {
     palette: {
       open: false,
       query: "",
+      selectedIndex: 0,
+      items: [],
+    },
+    autocomplete: {
+      open: false,
+      prefix: "",
       selectedIndex: 0,
       items: [],
     },
@@ -983,6 +990,58 @@ export class AppStore {
       }
     }
     this.state.live.updatedAt = now;
+    this.emit();
+  }
+
+  setAutocomplete(params: {
+    open: boolean;
+    prefix: string;
+    items: AutocompleteSuggestion[];
+    selectedIndex?: number;
+  }): void {
+    const prevSelected = this.state.autocomplete.items[this.state.autocomplete.selectedIndex];
+    let nextIdx = params.selectedIndex ?? 0;
+    if (params.selectedIndex === undefined && prevSelected) {
+      const preserved = params.items.findIndex((item) => item.value === prevSelected.value);
+      if (preserved >= 0) {
+        nextIdx = preserved;
+      }
+    }
+    const clampedIdx =
+      params.items.length > 0 ? Math.max(0, Math.min(params.items.length - 1, nextIdx)) : 0;
+    this.state.autocomplete = {
+      open: params.open && params.items.length > 0,
+      prefix: params.prefix,
+      items: params.items,
+      selectedIndex: clampedIdx,
+    };
+    this.emit();
+  }
+
+  closeAutocomplete(): void {
+    if (!this.state.autocomplete.open && this.state.autocomplete.items.length === 0) {
+      return;
+    }
+    this.state.autocomplete = {
+      open: false,
+      prefix: "",
+      selectedIndex: 0,
+      items: [],
+    };
+    this.emit();
+  }
+
+  moveAutocompleteSelection(delta: number): void {
+    const ac = this.state.autocomplete;
+    if (!ac.open || ac.items.length === 0) {
+      return;
+    }
+    const count = ac.items.length;
+    const next = (((ac.selectedIndex + delta) % count) + count) % count;
+    if (next === ac.selectedIndex) {
+      return;
+    }
+    ac.selectedIndex = next;
     this.emit();
   }
 

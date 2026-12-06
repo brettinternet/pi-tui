@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { type Component, type Focusable, matchesKey } from "@earendil-works/pi-tui";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Component, type Focusable, getKeybindings, matchesKey } from "@earendil-works/pi-tui";
 import type { Key, Mouse } from "tui";
 import { tuiKeyToRawInput, tuiMouseToPiMouse } from "../src/bridge/input-adapter.ts";
 import { ShimTUI } from "../src/bridge/shim-tui.ts";
+import { createPiKeybindings } from "../src/runtime/keybindings.ts";
 
 function makeKey(partial: Partial<Key> & { name: Key["name"] }): Key {
   return {
@@ -145,5 +149,38 @@ describe("ShimTUI", () => {
     expect(shim.hasOverlay()).toBe(false);
     expect(baseComponent.focused).toBe(true);
     expect(renders).toBeGreaterThan(0);
+  });
+});
+
+describe("createPiKeybindings", () => {
+  test("loads user keybindings.json overrides, registers with pi-tui, and matches Alt+P (including macOS Option+P)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pitui-kb-"));
+    try {
+      writeFileSync(
+        join(dir, "keybindings.json"),
+        JSON.stringify({
+          "app.model.select": "alt+p",
+          "app.model.cycleForward": [],
+          "tui.select.up": ["up", "ctrl+p"],
+          "tui.select.down": ["down", "ctrl+n"],
+        }),
+      );
+
+      const kb = createPiKeybindings(dir);
+      const altPRaw = tuiKeyToRawInput(makeKey({ name: "char", text: "p", base: "p", alt: true }));
+      const macAltPRaw = tuiKeyToRawInput(
+        makeKey({ name: "char", text: "π", base: "π", alt: true }),
+      );
+      expect(altPRaw).not.toBeNull();
+      expect(macAltPRaw).not.toBeNull();
+      expect(kb.matches(altPRaw ?? "", "app.model.select")).toBe(true);
+      expect(kb.matches(macAltPRaw ?? "", "app.model.select")).toBe(true);
+      expect(kb.matches("\x10", "app.model.cycleForward")).toBe(false);
+      // Global pi-tui keybindings manager is updated so Pi selector overlays honor Ctrl+P / Ctrl+N
+      expect(getKeybindings().matches("\x10", "tui.select.up")).toBe(true);
+      expect(getKeybindings().matches("\x0e", "tui.select.down")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import {
   center,
+  createTextEditing,
   drawBox,
   drawMatches,
   drawMeter,
@@ -13,7 +14,6 @@ import {
   paint,
   type Rect,
   type Spring,
-  Textarea,
   text,
   truncate,
   widthOf,
@@ -700,11 +700,24 @@ export interface ComposerController {
     accent: ResolvedAccent,
     interactive: boolean,
   ): void;
+  handleKey(key: Key, state: Readonly<AppState>, actions: SkinActions): boolean;
   reset(): void;
 }
 
 export function createComposerController(): ComposerController {
   const heightSpring = createSpring(1, { stiffness: 260, damping: 26, precision: 0.01 });
+  const editing = createTextEditing();
+  let cursor = 0;
+  let lastSyncedValue = "";
+
+  function syncCursor(value: string): void {
+    if (value !== lastSyncedValue) {
+      cursor = value.length;
+      lastSyncedValue = value;
+    } else if (cursor > value.length) {
+      cursor = value.length;
+    }
+  }
 
   function getWidgets(
     state: Readonly<AppState>,
@@ -756,7 +769,7 @@ export function createComposerController(): ComposerController {
       };
     },
 
-    render(frame, rect, state, actions, accent, interactive) {
+    render(frame, rect, state, _actions, accent, interactive) {
       if (rect.columns <= 0 || rect.rows <= 0) {
         return;
       }
@@ -877,44 +890,41 @@ export function createComposerController(): ComposerController {
             rows: inputRect.rows,
           };
 
-          if (interactive) {
-            Textarea.Root(
+          syncCursor(state.editorText);
+          const hasText = state.editorText.length > 0;
+          const display = hasText ? state.editorText : "Ask anything…  (Ctrl+K commands)";
+          const wrapped = wrap(display, fieldRect.columns);
+          const visibleLines = wrapped.slice(Math.max(0, wrapped.length - fieldRect.rows));
+
+          for (let i = 0; i < visibleLines.length; i++) {
+            text(
               frame,
+              fieldRect.x,
+              fieldRect.y + i,
+              visibleLines[i] ?? "",
               {
-                id: "modern-composer",
-                value: state.editorText,
-                placeholder: "Ask anything…  (Ctrl+K commands)",
-                onValueChange: (val) => {
-                  actions.setEditorText(val);
-                },
-                onSubmit: (val) => {
-                  const trimmed = val.trim();
-                  if (trimmed.length > 0) {
-                    actions.submitPrompt(trimmed);
-                    actions.setEditorText("");
-                  }
-                },
+                fg: hasText ? MODERN_PALETTE.ink : MODERN_PALETTE.muted,
+                bg: MODERN_PALETTE.canvas,
               },
-              (root) => {
-                Textarea.Field(root, fieldRect);
-              },
+              fieldRect,
             );
-          } else {
-            // Non-interactive preview while a modal/palette/overlay owns keyboard focus
-            const preview = state.editorText || "Ask anything…  (Ctrl+K commands)";
-            const lines = wrap(preview, fieldRect.columns).slice(0, fieldRect.rows);
-            for (let i = 0; i < lines.length; i++) {
-              text(
-                frame,
-                fieldRect.x,
-                fieldRect.y + i,
-                lines[i] ?? "",
-                {
-                  fg: state.editorText ? MODERN_PALETTE.ink : MODERN_PALETTE.muted,
-                  bg: MODERN_PALETTE.canvas,
-                },
-                fieldRect,
-              );
+          }
+
+          if (interactive) {
+            if (!hasText) {
+              frame.cursor = { x: fieldRect.x, y: fieldRect.y };
+            } else {
+              const beforeCursor = state.editorText.slice(0, cursor);
+              const cursorWrapped = wrap(beforeCursor || " ", fieldRect.columns);
+              const totalLines = wrapped.length;
+              const startRow = Math.max(0, totalLines - fieldRect.rows);
+              const cursorRow = Math.max(0, cursorWrapped.length - 1);
+              const visRow = Math.min(fieldRect.rows - 1, Math.max(0, cursorRow - startRow));
+              const lastLineText = beforeCursor.endsWith("\n")
+                ? ""
+                : (cursorWrapped[cursorWrapped.length - 1] ?? "");
+              const cursorCol = Math.min(fieldRect.columns - 1, widthOf(lastLineText));
+              frame.cursor = { x: fieldRect.x + cursorCol, y: fieldRect.y + visRow };
             }
           }
         }
@@ -942,8 +952,214 @@ export function createComposerController(): ComposerController {
       }
     },
 
+    handleKey(key, state, actions) {
+      if (key.event === "release") {
+        return false;
+      }
+      syncCursor(state.editorText);
+      const value = state.editorText;
+
+      if (key.name === "enter" && !key.shift && !key.alt && !key.ctrl) {
+        const trimmed = value.trim();
+        if (trimmed.length > 0) {
+          cursor = 0;
+          lastSyncedValue = "";
+          actions.setEditorText("");
+          if (trimmed.startsWith("/")) {
+            actions.executeCommand(trimmed);
+          } else {
+            actions.submitPrompt(trimmed);
+          }
+        }
+        return true;
+      }
+
+      if (key.name === "enter" || key.name === "newline" || matchesShortcut(key, "ctrl+j")) {
+        const nextVal = `${value.slice(0, cursor)}\n${value.slice(cursor)}`;
+        cursor += 1;
+        lastSyncedValue = nextVal;
+        actions.setEditorText(nextVal);
+        return true;
+      }
+
+      if (key.name === "paste" && key.text.length > 0) {
+        const normalized = key.text.replace(/\r\n|\r/g, "\n");
+        const nextVal = `${value.slice(0, cursor)}${normalized}${value.slice(cursor)}`;
+        cursor += normalized.length;
+        lastSyncedValue = nextVal;
+        actions.setEditorText(nextVal);
+        return true;
+      }
+
+      // Edit current line with tui's readline-style createTextEditing
+      const lineStart = cursor === 0 ? 0 : value.lastIndexOf("\n", cursor - 1) + 1;
+      const nlAfter = value.indexOf("\n", cursor);
+      const lineEnd = nlAfter < 0 ? value.length : nlAfter;
+
+      if (cursor === lineStart && cursor > 0 && key.name === "backspace" && !key.ctrl && !key.alt) {
+        const nextVal = `${value.slice(0, cursor - 1)}${value.slice(cursor)}`;
+        cursor -= 1;
+        lastSyncedValue = nextVal;
+        actions.setEditorText(nextVal);
+        return true;
+      }
+
+      const next = editing.edit(
+        { value: value.slice(lineStart, lineEnd), cursor: cursor - lineStart },
+        key,
+      );
+      if (next === null) {
+        return false;
+      }
+      const nextVal = `${value.slice(0, lineStart)}${next.value}${value.slice(lineEnd)}`;
+      cursor = lineStart + next.cursor;
+      lastSyncedValue = nextVal;
+      if (nextVal !== value) {
+        actions.setEditorText(nextVal);
+      }
+      return true;
+    },
+
     reset() {
       heightSpring.set(1);
+      cursor = 0;
+      lastSyncedValue = "";
+    },
+  };
+}
+
+// -----------------------------------------------------------------------------
+// 4b. Slash-Command & Argument Autocomplete Popup
+// -----------------------------------------------------------------------------
+
+export interface AutocompletePopupController {
+  render(
+    frame: Frame,
+    state: Readonly<AppState>,
+    anchorBottomY: number,
+    accent: ResolvedAccent,
+  ): void;
+  handleClick(x: number, y: number, actions: SkinActions): boolean;
+  reset(): void;
+}
+
+/** Floating autocomplete menu anchored directly above the Modern composer. */
+export function createAutocompletePopup(): AutocompletePopupController {
+  let rowHits: Array<{ rect: Rect; index: number }> = [];
+  let scrollOffset = 0;
+
+  return {
+    render(frame, state, anchorBottomY, accent) {
+      rowHits = [];
+      const ac = state.autocomplete;
+      if (!ac.open || ac.items.length === 0) {
+        scrollOffset = 0;
+        return;
+      }
+
+      const maxVisible = Math.max(1, Math.min(8, anchorBottomY - 3, ac.items.length));
+      if (ac.selectedIndex < scrollOffset) {
+        scrollOffset = ac.selectedIndex;
+      } else if (ac.selectedIndex >= scrollOffset + maxVisible) {
+        scrollOffset = ac.selectedIndex - maxVisible + 1;
+      }
+      scrollOffset = Math.max(0, Math.min(scrollOffset, Math.max(0, ac.items.length - maxVisible)));
+
+      const popupW = Math.max(28, Math.min(72, frame.rect.columns - 4));
+      const popupH = maxVisible + 3; // border top + rows + hint footer + border bottom
+      const popupY = Math.max(1, anchorBottomY - popupH - (anchorBottomY > popupH + 1 ? 1 : 0));
+      const popupX = Math.max(1, Math.min(2, frame.rect.columns - popupW - 1));
+      const boxRect: Rect = { x: popupX, y: popupY, columns: popupW, rows: popupH };
+
+      drawElevatedShadow(frame, boxRect);
+      paint(frame, boxRect, { fg: MODERN_PALETTE.ink, bg: MODERN_PALETTE.elevated });
+      const inner = drawBox(frame.cells, boxRect, {
+        border: "rounded",
+        style: frame.styles.style({ fg: accent.primary, bg: MODERN_PALETTE.elevated }),
+      });
+
+      const isSlash = ac.prefix.startsWith("/") && !state.editorText.trimStart().includes(" ");
+      for (let i = 0; i < maxVisible; i++) {
+        const itemIdx = scrollOffset + i;
+        const item = ac.items[itemIdx];
+        if (!item) {
+          break;
+        }
+        const active = itemIdx === ac.selectedIndex;
+        const rowY = inner.y + i;
+        const rowRect: Rect = { x: inner.x, y: rowY, columns: inner.columns, rows: 1 };
+        const bg = active ? MODERN_PALETTE.elevatedHover : MODERN_PALETTE.elevated;
+        paint(frame, rowRect, { fg: MODERN_PALETTE.ink, bg });
+
+        const labelText = isSlash ? `/${item.label}` : item.label;
+        const descBudget = item.description
+          ? Math.max(0, inner.columns - widthOf(labelText) - 6)
+          : 0;
+        const prefixGlyph = active ? "› " : "  ";
+        let cx = text(
+          frame,
+          inner.x + 1,
+          rowY,
+          prefixGlyph,
+          { fg: active ? accent.glow : MODERN_PALETTE.muted, bg, bold: active },
+          rowRect,
+        );
+        cx = text(
+          frame,
+          cx,
+          rowY,
+          truncate(labelText, Math.max(1, inner.columns - 3)),
+          { fg: active ? accent.glow : MODERN_PALETTE.ink, bg, bold: active },
+          rowRect,
+        );
+        if (item.description && descBudget >= 8) {
+          const descStr = truncate(item.description, descBudget);
+          const descX = Math.max(cx + 2, inner.x + inner.columns - widthOf(descStr) - 1);
+          text(
+            frame,
+            descX,
+            rowY,
+            descStr,
+            { fg: active ? MODERN_PALETTE.secondary : MODERN_PALETTE.muted, bg },
+            rowRect,
+          );
+        }
+
+        rowHits.push({ rect: rowRect, index: itemIdx });
+      }
+
+      // Compact footer hint row
+      const hintY = inner.y + inner.rows - 1;
+      if (hintY >= inner.y + maxVisible) {
+        const counter = `${ac.selectedIndex + 1}/${ac.items.length}`;
+        const hint = truncate(
+          `${counter}  Tab complete · Enter ${isSlash ? "run" : "select"} · Esc dismiss`,
+          Math.max(1, inner.columns - 2),
+        );
+        text(
+          frame,
+          inner.x + 1,
+          hintY,
+          hint,
+          { fg: MODERN_PALETTE.muted, bg: MODERN_PALETTE.elevated },
+          inner,
+        );
+      }
+    },
+
+    handleClick(x, y, actions) {
+      for (const hit of rowHits) {
+        if (rectContains(hit.rect, x, y)) {
+          actions.selectAutocomplete?.(hit.index);
+          return true;
+        }
+      }
+      return false;
+    },
+
+    reset() {
+      rowHits = [];
+      scrollOffset = 0;
     },
   };
 }
@@ -1417,11 +1633,11 @@ export function createModalController(): ModalController {
       }
 
       if (dialog.kind === "select") {
-        if (key.name === "up") {
+        if (key.name === "up" || matchesShortcut(key, "ctrl+p")) {
           selectIdx = (selectIdx - 1 + dialog.options.length) % Math.max(1, dialog.options.length);
           return true;
         }
-        if (key.name === "down") {
+        if (key.name === "down" || matchesShortcut(key, "ctrl+n")) {
           selectIdx = (selectIdx + 1) % Math.max(1, dialog.options.length);
           return true;
         }

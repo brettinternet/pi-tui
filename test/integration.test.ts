@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Component, KeyId } from "@earendil-works/pi-tui";
 import { createTestApp } from "tui";
 import { createPiRuntimeBridge, type PiRuntimeBridge } from "../src/runtime/session-bridge.ts";
 import { CRT_TRANSITION_MS, LIQUID_TRANSITION_MS } from "../src/skins/transitions.ts";
@@ -32,6 +32,7 @@ async function mountBridge(
     demoTimingScale?: number;
     columns?: number;
     rows?: number;
+    userKeybindings?: Record<string, KeyId | KeyId[]>;
   } = {},
 ) {
   let redraw: (() => void) | null = null;
@@ -40,6 +41,7 @@ async function mountBridge(
     demo: options.demo ?? true,
     demoAutoStart: options.demoAutoStart ?? false,
     demoTimingScale: options.demoTimingScale ?? 0.02,
+    userKeybindings: options.userKeybindings,
     skipRuntimeBoot: true,
     onRequestRender: () => {
       redraw?.();
@@ -297,7 +299,7 @@ describe("End-to-end pitui integration", () => {
     expect(bridge.store.getState().lastError).toBeUndefined();
   });
 
-  test("keyboard shortcuts (Ctrl+O, Ctrl+P, Escape), mouse drag/click, and bridged pi-tui overlays work across both skins", async () => {
+  test("keyboard shortcuts (Ctrl+O, Ctrl+K, Escape), mouse drag/click, and bridged pi-tui overlays work across both skins", async () => {
     const { bridge, app } = await mountBridge({
       skin: "modern",
       demo: true,
@@ -311,8 +313,8 @@ describe("End-to-end pitui integration", () => {
     app.press("ctrl+o");
     expect(bridge.store.getState().toolsExpanded).toBe(false);
 
-    // Ctrl+P opens command palette with rich commands, Escape closes it
-    app.press("ctrl+p");
+    // Ctrl+K opens command palette with rich commands, Escape closes it
+    app.press("ctrl+k");
     app.settle();
     expect(bridge.store.getState().palette.open).toBe(true);
     const paletteLabels = bridge.store
@@ -373,8 +375,8 @@ describe("End-to-end pitui integration", () => {
       expect(movedPos?.y).toBeGreaterThan(startY);
     }
 
-    // Ctrl+P opens Win95 "Run Command..." palette and Escape closes it
-    app.press("ctrl+p");
+    // Ctrl+K opens Win95 "Run Command..." palette and Escape closes it
+    app.press("ctrl+k");
     app.settle();
     expect(bridge.store.getState().palette.open).toBe(true);
     expect(app.screen().join("\n")).toContain("Run Command...");
@@ -390,5 +392,83 @@ describe("End-to-end pitui integration", () => {
     expect(receivedInputs).toContain("z");
     win95OverlayHandle.hide();
     app.settle();
+  });
+
+  test("Pi keybindings (Alt+P model selector, Ctrl+N/Ctrl+P navigation, Shift+Tab thinking) and slash autocomplete work across both skins", async () => {
+    const { bridge, app } = await mountBridge({
+      skin: "modern",
+      demo: true,
+      demoAutoStart: false,
+      userKeybindings: {
+        "app.model.select": "alt+p",
+        "app.model.cycleForward": [],
+        "tui.select.up": ["up", "ctrl+p"],
+        "tui.select.down": ["down", "ctrl+n"],
+      },
+    });
+
+    // Alt+P opens model selector (per Pi keybindings.json), Ctrl+N navigates, Enter selects
+    app.input("\x1bp");
+    app.settle();
+    expect(bridge.store.getState().dialog?.kind).toBe("select");
+    expect(bridge.store.getState().dialog?.title).toContain("Select Model");
+
+    app.press("ctrl+n");
+    app.press("ctrl+n");
+    app.press("enter");
+    await waitFor(() => bridge.store.getState().modelId === "gpt-5.4");
+    app.settle();
+    expect(bridge.store.getState().dialog).toBeNull();
+    expect(bridge.store.getState().modelId).toBe("gpt-5.4");
+    expect(bridge.store.getState().provider).toBe("openai");
+
+    // Shift+Tab cycles thinking level like Pi
+    const initialThinking = bridge.store.getState().thinkingLevel;
+    app.input("\x1b[Z");
+    app.settle();
+    expect(bridge.store.getState().thinkingLevel).not.toBe(initialThinking);
+
+    // Typing "/" opens slash command autocomplete in Modern
+    app.input("/mo");
+    await waitFor(() => bridge.store.getState().autocomplete.open);
+    app.settle();
+    expect(bridge.store.getState().autocomplete.items[0]?.label).toBe("model");
+    expect(app.screen().join("\n")).toContain("/model");
+
+    // Tab completes "/model " and immediately shows model argument completions
+    app.press("tab");
+    await waitFor(
+      () =>
+        bridge.store.getState().editorText === "/model " &&
+        bridge.store.getState().autocomplete.open &&
+        bridge.store.getState().autocomplete.items.some((item) => item.label === "claude-opus-4-5"),
+    );
+    app.settle();
+
+    // Escape dismisses autocomplete without clearing composer text
+    app.press("escape");
+    app.settle();
+    expect(bridge.store.getState().autocomplete.open).toBe(false);
+    expect(bridge.store.getState().editorText).toBe("/model ");
+
+    // Clear composer, type "/sk", and press Enter to execute /skin directly (switching to Win95)
+    app.press("ctrl+c");
+    app.input("/sk");
+    await waitFor(() => bridge.store.getState().autocomplete.open);
+    app.settle();
+    expect(bridge.store.getState().autocomplete.items[0]?.label).toBe("skin");
+    app.press("enter");
+    app.advance(CRT_TRANSITION_MS + 50);
+    app.settle();
+    expect(bridge.getActiveSkin().id).toBe("win95");
+
+    // Slash autocomplete also renders in Win95 PI.EXE dropdown
+    app.input("/dr");
+    await waitFor(() => bridge.store.getState().autocomplete.open);
+    app.settle();
+    expect(app.screen().join("\n")).toContain("/drawer");
+    app.press("escape");
+    app.settle();
+    expect(bridge.store.getState().autocomplete.open).toBe(false);
   });
 });

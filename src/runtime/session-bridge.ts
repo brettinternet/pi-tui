@@ -40,7 +40,7 @@ import {
   ThinkingSelectorComponent,
   TreeSelectorComponent,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, matchesKey, type OverlayHandle } from "@earendil-works/pi-tui";
+import { type Component, type KeyId, matchesKey, type OverlayHandle } from "@earendil-works/pi-tui";
 import { drawBox, text as drawText, type Frame, type Key } from "tui";
 import { blitAnsiLines } from "../bridge/ansi-blit.ts";
 import { tuiKeyToRawInput } from "../bridge/input-adapter.ts";
@@ -57,12 +57,14 @@ import type {
   SkinActions,
   SkinId,
 } from "../state/types.ts";
-import { createDemoDriver, type DemoDriver } from "./demo-driver.ts";
 import {
-  createExtensionUIContext,
-  type ManagedExtensionUIContext,
-  PiKeybindingsShim,
-} from "./ui-context.ts";
+  type AutocompleteApplyOutcome,
+  createAutocompleteController,
+  DEMO_MODELS,
+} from "./autocomplete.ts";
+import { createDemoDriver, type DemoDriver } from "./demo-driver.ts";
+import { createPiKeybindings, type PituiKeybindingsManager } from "./keybindings.ts";
+import { createExtensionUIContext, type ManagedExtensionUIContext } from "./ui-context.ts";
 
 /** Options for bootstrapping `createPiRuntimeBridge`. */
 export interface PiRuntimeBridgeOptions {
@@ -114,6 +116,8 @@ export interface PiRuntimeBridgeOptions {
   onRequestRender?: () => void;
   onQuit?: () => void;
   resolveSkin?: (id: SkinId) => Skin;
+  /** Optional explicit user keybindings override (defaults to `<agentDir>/keybindings.json`). */
+  userKeybindings?: Record<string, KeyId | KeyId[]>;
   /** Skip initializing the Pi SDK (useful for unit tests and offline demo runs). */
   skipRuntimeBoot?: boolean;
 }
@@ -123,6 +127,7 @@ export interface PiRuntimeBridge {
   readonly store: AppStore;
   readonly tui: ShimTUI;
   readonly ui: ManagedExtensionUIContext;
+  readonly keybindings: PituiKeybindingsManager & PiKeybindingsManagerType;
   readonly actions: SkinActions;
   readonly skinManager: SkinManager;
   readonly demo: DemoDriver | null;
@@ -517,7 +522,7 @@ export async function createPiRuntimeBridge(
     },
   });
 
-  const keybindings = new PiKeybindingsShim() as unknown as PiKeybindingsManagerType;
+  const keybindings = createPiKeybindings(agentDir, options.userKeybindings);
   const eventBus = createEventBus();
   const unsubLiveBridge = attachLiveTelemetryBridge(eventBus, store);
 
@@ -526,6 +531,13 @@ export async function createPiRuntimeBridge(
   let unsubSessionEvents: (() => void) | null = null;
   let activeBashToolId: string | null = null;
   let quitRequested = false;
+
+  const autocomplete = createAutocompleteController(store, {
+    cwd,
+    demoMode,
+    getSession: () => currentSession,
+    getRuntime: () => runtime,
+  });
 
   const ui = createExtensionUIContext({
     store,
@@ -773,13 +785,89 @@ export async function createPiRuntimeBridge(
     }
   };
 
-  // Selector overlay launchers
+  // Selector overlay launchers & Pi model/thinking actions
+  const findExactModelMatch = (searchTerm: string) => {
+    if (!currentSession || !runtime) {
+      return undefined;
+    }
+    const candidates =
+      currentSession.scopedModels.length > 0
+        ? currentSession.scopedModels.map((entry) => entry.model)
+        : runtime.services.modelRuntime.getAvailableSnapshot();
+    const normalized = searchTerm.trim().toLowerCase();
+    if (normalized.length === 0) {
+      return undefined;
+    }
+    const slashIdx = normalized.indexOf("/");
+    if (slashIdx > 0) {
+      const provider = normalized.slice(0, slashIdx);
+      const id = normalized.slice(slashIdx + 1);
+      return candidates.find(
+        (m) => m.provider.toLowerCase() === provider && m.id.toLowerCase() === id,
+      );
+    }
+    return candidates.find((m) => m.id.toLowerCase() === normalized);
+  };
+
   const openModelSelector = (initialSearch?: string): void => {
     if (!currentSession || !runtime) {
+      if (demoMode) {
+        const trimmed = initialSearch?.trim().toLowerCase() ?? "";
+        if (trimmed.length > 0) {
+          const exact = DEMO_MODELS.find(
+            (m) =>
+              `${m.provider}/${m.id}`.toLowerCase() === trimmed || m.id.toLowerCase() === trimmed,
+          );
+          if (exact) {
+            store.setSessionInfo({ provider: exact.provider, modelId: exact.id });
+            store.pushToast(`Model: ${exact.provider}/${exact.id}`, "success");
+            return;
+          }
+        }
+        const filtered = trimmed
+          ? DEMO_MODELS.filter((m) =>
+              `${m.provider}/${m.id} ${m.name}`.toLowerCase().includes(trimmed),
+            )
+          : DEMO_MODELS;
+        const choices = (filtered.length > 0 ? filtered : DEMO_MODELS).map(
+          (m) => `${m.provider}/${m.id} — ${m.name}`,
+        );
+        void ui.select("Select Model (Demo)", choices).then((selected) => {
+          if (!selected) {
+            return;
+          }
+          const ref = selected.split(" — ")[0] ?? "";
+          const slashIdx = ref.indexOf("/");
+          if (slashIdx > 0) {
+            const provider = ref.slice(0, slashIdx);
+            const id = ref.slice(slashIdx + 1);
+            store.setSessionInfo({ provider, modelId: id });
+            store.pushToast(`Model: ${provider}/${id}`, "success");
+          }
+        });
+        return;
+      }
       store.pushToast("No active Pi session for /model", "warning");
       return;
     }
+
     const session = currentSession;
+    if (initialSearch && initialSearch.trim().length > 0) {
+      const exact = findExactModelMatch(initialSearch);
+      if (exact) {
+        void session
+          .setModel(exact)
+          .then(() => {
+            syncSessionMetadata(session);
+            store.pushToast(`Model: ${exact.provider}/${exact.id}`, "success");
+          })
+          .catch((error: unknown) => {
+            store.pushToast(`Failed to switch model: ${String(error)}`, "error");
+          });
+        return;
+      }
+    }
+
     const settings = runtime.services.settingsManager;
     const defaultProvider = settings.getDefaultProvider();
     const defaultModelId = settings.getDefaultModel();
@@ -824,6 +912,97 @@ export async function createPiRuntimeBridge(
     );
     const mounted = mountSelectorOverlay(selector);
     closeOverlay = mounted.close;
+  };
+
+  const cycleModel = (direction: "forward" | "backward"): void => {
+    if (!currentSession) {
+      if (demoMode) {
+        const cur = store.getState().modelId;
+        const idx = Math.max(
+          0,
+          DEMO_MODELS.findIndex((m) => m.id === cur),
+        );
+        const delta = direction === "forward" ? 1 : -1;
+        const next = DEMO_MODELS[(idx + delta + DEMO_MODELS.length) % DEMO_MODELS.length];
+        if (next) {
+          store.setSessionInfo({ provider: next.provider, modelId: next.id });
+          store.pushToast(`Switched to ${next.provider}/${next.id}`, "info");
+        }
+      }
+      return;
+    }
+    const session = currentSession;
+    void session
+      .cycleModel(direction)
+      .then((result) => {
+        if (!result) {
+          const msg =
+            session.scopedModels.length > 0
+              ? "Only one model in scope"
+              : "Only one model available";
+          store.pushToast(msg, "info");
+          return;
+        }
+        syncSessionMetadata(session);
+        const thinkingStr =
+          result.model.reasoning && result.thinkingLevel !== "off"
+            ? ` (thinking: ${result.thinkingLevel})`
+            : "";
+        store.pushToast(
+          `Switched to ${result.model.name || result.model.id}${thinkingStr}`,
+          "success",
+        );
+      })
+      .catch((error: unknown) => {
+        store.pushToast(`Failed to cycle model: ${String(error)}`, "error");
+      });
+  };
+
+  const cycleThinkingLevel = (): void => {
+    if (!currentSession) {
+      if (demoMode) {
+        const levels = ["off", "low", "medium", "high", "max"] as const;
+        const idx = Math.max(
+          0,
+          levels.indexOf(store.getState().thinkingLevel as (typeof levels)[number]),
+        );
+        const next = levels[(idx + 1) % levels.length] ?? "high";
+        store.setSessionInfo({ thinkingLevel: next });
+        store.pushToast(`Thinking level: ${next}`, "info");
+      }
+      return;
+    }
+    const nextLevel = currentSession.cycleThinkingLevel();
+    if (nextLevel === undefined) {
+      store.pushToast("Current model does not support thinking", "info");
+      return;
+    }
+    syncSessionMetadata(currentSession);
+    store.pushToast(`Thinking level: ${nextLevel}`, "info");
+  };
+
+  const openRenameDialog = (initialName?: string): void => {
+    if (!currentSession) {
+      store.pushToast("No active Pi session for /name", "warning");
+      return;
+    }
+    const session = currentSession;
+    if (initialName && initialName.trim().length > 0) {
+      const trimmed = initialName.trim();
+      session.setSessionName(trimmed);
+      store.setSessionInfo({ sessionName: trimmed });
+      store.pushToast(`Session renamed: ${trimmed}`, "success");
+      return;
+    }
+    void ui.input("Rename Session", session.sessionName ?? "Session name").then((value) => {
+      const trimmed = value?.trim();
+      if (!trimmed) {
+        return;
+      }
+      session.setSessionName(trimmed);
+      store.setSessionInfo({ sessionName: trimmed });
+      store.pushToast(`Session renamed: ${trimmed}`, "success");
+    });
   };
 
   const openThinkingSelector = (): void => {
@@ -1298,9 +1477,41 @@ export async function createPiRuntimeBridge(
         openModelSelector(cmdArg || undefined);
         return;
 
-      case "thinking":
+      case "thinking": {
+        if (cmdArg && currentSession) {
+          const available = currentSession.getAvailableThinkingLevels();
+          const match = available.find((lvl) => lvl.toLowerCase() === cmdArg.toLowerCase());
+          if (match) {
+            currentSession.setThinkingLevel(match);
+            syncSessionMetadata(currentSession);
+            store.pushToast(`Thinking level: ${match}`, "info");
+            return;
+          }
+        }
         openThinkingSelector();
         return;
+      }
+
+      case "name":
+        openRenameDialog(cmdArg || undefined);
+        return;
+
+      case "reload": {
+        if (!currentSession) {
+          store.pushToast("No active Pi session for /reload", "warning");
+          return;
+        }
+        void currentSession
+          .reload()
+          .then(() => {
+            autocomplete.rebuildProvider();
+            store.pushToast("Reloaded extensions, skills, prompts, and themes", "success");
+          })
+          .catch((error: unknown) => {
+            store.pushToast(`Reload failed: ${String(error)}`, "error");
+          });
+        return;
+      }
 
       case "theme":
         openThemeSelector();
@@ -1395,7 +1606,7 @@ export async function createPiRuntimeBridge(
             "/palette, /model, /thinking, /theme, /resume, /tree, /settings, /compact, /new, /fork,",
             "/login, /help, /quit, !bash.",
             ...(demoDriver ? ["Demo: /confirm, /error, /demo tour."] : []),
-            "Shortcuts: Ctrl+K/Ctrl+P palette, Alt+S skin, Ctrl+L live voice, Ctrl+O tools, Esc abort.",
+            "Shortcuts: Ctrl+K palette, Alt+S skin, Ctrl+L live voice, Ctrl+O tools, Shift+Tab thinking, Pi keybindings.json (e.g. Alt+P model), Esc abort.",
           ].join(" "),
           "info",
         );
@@ -1571,6 +1782,11 @@ export async function createPiRuntimeBridge(
 
     setEditorText(text) {
       ui.setEditorText(text);
+      autocomplete.onEditorTextChange(text);
+    },
+
+    selectAutocomplete(index) {
+      applyAutocompleteOutcome(autocomplete.selectIndex(index, store.getState().editorText));
     },
 
     resolveDialog(value) {
@@ -1643,12 +1859,27 @@ export async function createPiRuntimeBridge(
     },
   };
 
+  const applyAutocompleteOutcome = (outcome: AutocompleteApplyOutcome): void => {
+    if (outcome.kind === "none") {
+      return;
+    }
+    if (outcome.kind === "submit" && outcome.nextText) {
+      ui.setEditorText("");
+      actions.executeCommand(outcome.nextText);
+      return;
+    }
+    if (outcome.kind === "applied" && outcome.nextText !== undefined) {
+      ui.setEditorText(outcome.nextText);
+    }
+  };
+
   const handleDialogKey = (key: Key, state: Readonly<AppState>): boolean => {
     const dialog = state.dialog;
     if (!dialog) {
       return false;
     }
-    if (key.name === "escape") {
+    const rawInput = tuiKeyToRawInput(key);
+    if (key.name === "escape" || (rawInput && keybindings.matches(rawInput, "tui.select.cancel"))) {
       actions.resolveDialog(dialog.kind === "confirm" ? false : undefined);
       return true;
     }
@@ -1677,12 +1908,12 @@ export async function createPiRuntimeBridge(
     }
 
     if (dialog.kind === "select") {
-      if (key.name === "up") {
+      if (key.name === "up" || (rawInput && keybindings.matches(rawInput, "tui.select.up"))) {
         const next = Math.max(0, dialog.selectedIndex - 1);
         store.setDialog({ ...dialog, selectedIndex: next });
         return true;
       }
-      if (key.name === "down") {
+      if (key.name === "down" || (rawInput && keybindings.matches(rawInput, "tui.select.down"))) {
         const next = Math.min(Math.max(0, dialog.options.length - 1), dialog.selectedIndex + 1);
         store.setDialog({ ...dialog, selectedIndex: next });
         return true;
@@ -1726,7 +1957,7 @@ export async function createPiRuntimeBridge(
       return skinManager.handleKey(key, state, actions) || handleDialogKey(key, state);
     }
 
-    // 2. Active capturing overlay receives raw VT input directly
+    // 2. Active capturing overlay receives raw VT input directly (e.g., ModelSelectorComponent)
     if (rawInput && tui.hasOverlay()) {
       const hasCapturing = tui
         .getOverlays()
@@ -1738,7 +1969,78 @@ export async function createPiRuntimeBridge(
       }
     }
 
-    // 3. Global shortcuts
+    // 3. Active command palette handles its own navigation/typing except Ctrl+K / Esc / Ctrl+C
+    if (state.palette.open) {
+      if (
+        (key.ctrl && !key.alt && key.name === "char" && key.base.toLowerCase() === "k") ||
+        (key.name === "escape" && !key.ctrl && !key.alt)
+      ) {
+        actions.closePalette();
+        return true;
+      }
+      if (key.ctrl && !key.alt && key.name === "char" && key.base.toLowerCase() === "c") {
+        actions.closePalette();
+        return true;
+      }
+      return skinManager.handleKey(key, state, actions);
+    }
+
+    // 4. Active composer slash-command / @file autocomplete popup
+    const composerActive = !state.live.active && !state.customEditor;
+    if (
+      composerActive &&
+      state.autocomplete.open &&
+      state.autocomplete.items.length > 0 &&
+      rawInput
+    ) {
+      if (key.name === "escape" || keybindings.matches(rawInput, "tui.select.cancel")) {
+        autocomplete.cancel();
+        return true;
+      }
+      if (key.name === "up" || keybindings.matches(rawInput, "tui.select.up")) {
+        autocomplete.moveSelection(-1);
+        return true;
+      }
+      if (key.name === "down" || keybindings.matches(rawInput, "tui.select.down")) {
+        autocomplete.moveSelection(1);
+        return true;
+      }
+      if (key.name === "pageup" || keybindings.matches(rawInput, "tui.select.pageUp")) {
+        autocomplete.moveSelection(-6);
+        return true;
+      }
+      if (key.name === "pagedown" || keybindings.matches(rawInput, "tui.select.pageDown")) {
+        autocomplete.moveSelection(6);
+        return true;
+      }
+      if (key.name === "tab" && !key.shift && !key.ctrl && !key.alt) {
+        applyAutocompleteOutcome(autocomplete.applySelected(state.editorText));
+        return true;
+      }
+      if (key.name === "enter" && !key.shift && !key.ctrl && !key.alt) {
+        const outcome = autocomplete.confirmSelected(state.editorText);
+        if (outcome.kind !== "none") {
+          applyAutocompleteOutcome(outcome);
+          return true;
+        }
+      }
+    }
+
+    // Explicit Tab triggers completion when composer has text (matches Pi Editor)
+    if (
+      composerActive &&
+      !state.autocomplete.open &&
+      key.name === "tab" &&
+      !key.shift &&
+      !key.ctrl &&
+      !key.alt &&
+      state.editorText.length > 0
+    ) {
+      void autocomplete.trigger(state.editorText, { force: true });
+      return true;
+    }
+
+    // 5. Core pitui controls (Ctrl+C, Ctrl+D, Ctrl+K command palette, Alt+S skin swap)
     if (key.ctrl && !key.alt && key.name === "char") {
       const base = key.base.toLowerCase();
       if (base === "c") {
@@ -1755,31 +2057,8 @@ export async function createPiRuntimeBridge(
         actions.quit();
         return true;
       }
-      if (base === "o") {
-        actions.toggleToolsExpanded();
-        return true;
-      }
-      if (base === "p" || base === "k") {
-        if (state.palette.open) {
-          actions.closePalette();
-        } else {
-          actions.openPalette();
-        }
-        return true;
-      }
-      if (base === "l") {
-        if (demoDriver) {
-          demoDriver.toggleLive();
-          return true;
-        }
-        if (rawInput && triggerExtensionShortcut(rawInput)) {
-          return true;
-        }
-        if (state.live.active) {
-          actions.stopLive?.();
-        } else {
-          actions.startLive?.();
-        }
+      if (base === "k") {
+        actions.openPalette();
         return true;
       }
     }
@@ -1789,11 +2068,68 @@ export async function createPiRuntimeBridge(
       return true;
     }
 
-    if (key.name === "escape" && !key.ctrl && !key.alt) {
-      if (state.palette.open) {
-        actions.closePalette();
+    // 6. Registered extension shortcuts (take precedence over built-in Pi actions, e.g., pi-live-codex Ctrl+L)
+    if (rawInput && triggerExtensionShortcut(rawInput)) {
+      return true;
+    }
+
+    // 7. Demo-mode Ctrl+L toggles simulated pi-live unless app.model.select wasn't rebound away from Ctrl+L
+    if (
+      demoDriver &&
+      key.ctrl &&
+      !key.alt &&
+      key.name === "char" &&
+      key.base.toLowerCase() === "l"
+    ) {
+      demoDriver.toggleLive();
+      return true;
+    }
+
+    // 8. Pi KeybindingsManager actions (honors ~/.pi/agent/keybindings.json, e.g. Alt+P model selector)
+    if (rawInput) {
+      if (keybindings.matches(rawInput, "app.model.select")) {
+        openModelSelector();
         return true;
       }
+      if (keybindings.matches(rawInput, "app.model.cycleForward")) {
+        cycleModel("forward");
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.model.cycleBackward")) {
+        cycleModel("backward");
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.thinking.cycle")) {
+        cycleThinkingLevel();
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.tools.expand")) {
+        actions.toggleToolsExpanded();
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.session.new")) {
+        actions.executeCommand("/new");
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.session.resume")) {
+        openSessionSelector();
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.session.tree")) {
+        openTreeSelector();
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.session.fork")) {
+        actions.executeCommand("/fork");
+        return true;
+      }
+      if (keybindings.matches(rawInput, "app.session.rename")) {
+        openRenameDialog();
+        return true;
+      }
+    }
+
+    if (key.name === "escape" && !key.ctrl && !key.alt) {
       if (tui.hasOverlay()) {
         tui.hideOverlay();
         return true;
@@ -1804,12 +2140,7 @@ export async function createPiRuntimeBridge(
       }
     }
 
-    // 4. Registered extension shortcuts
-    if (rawInput && triggerExtensionShortcut(rawInput)) {
-      return true;
-    }
-
-    // 5. Mounted custom editor (e.g., LiveVisualizer or VimEditor)
+    // 9. Mounted custom editor (e.g., LiveVisualizer or VimEditor)
     if (rawInput && state.customEditor?.handleInput) {
       state.customEditor.handleInput(rawInput);
       ui.syncCustomEditorTelemetry();
@@ -1817,12 +2148,12 @@ export async function createPiRuntimeBridge(
       return true;
     }
 
-    // 6. Delegate to active skin
+    // 10. Delegate to active skin
     if (skinManager.handleKey(key, state, actions)) {
       return true;
     }
 
-    // 7. Forward remaining raw input to any extension onTerminalInput listeners
+    // 11. Forward remaining raw input to any extension onTerminalInput listeners
     if (rawInput) {
       return tui.dispatchInput(rawInput);
     }
@@ -1880,6 +2211,7 @@ export async function createPiRuntimeBridge(
 
     unsubSessionEvents = session.subscribe(handleSessionEvent);
     syncSessionMetadata(session);
+    autocomplete.rebuildProvider();
   };
 
   if (!demoMode && !options.skipRuntimeBoot) {
@@ -2127,6 +2459,7 @@ export async function createPiRuntimeBridge(
     store,
     tui,
     ui,
+    keybindings,
     actions,
     skinManager,
     demo: demoDriver,
@@ -2158,6 +2491,7 @@ export async function createPiRuntimeBridge(
     handleSessionEvent,
 
     async dispose() {
+      autocomplete.dispose();
       demoDriver?.dispose();
       unsubSessionEvents?.();
       unsubSessionEvents = null;

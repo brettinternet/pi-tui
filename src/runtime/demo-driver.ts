@@ -347,7 +347,7 @@ export function createDemoDriver(options: DemoDriverOptions): DemoDriver {
       `export const query = ${JSON.stringify(trimmed.slice(0, 40))};\n`,
       'export const status = "ready";\n',
       "```\n\n",
-      "Use `Ctrl+P` / `Ctrl+K` for the command palette, `Alt+S` to swap skins, or `/live` for voice waveforms.",
+      "Use `Ctrl+K` for the command palette, `/` for autocomplete, `Alt+S` to swap skins, or `/live` for voice waveforms.",
     ];
 
     replyChunks.forEach((chunk, index) => {

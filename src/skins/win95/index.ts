@@ -2,9 +2,11 @@ import { createSpring, type Key, type Rect, type Spring } from "tui";
 import { tuiKeyToRawInput, tuiMouseToPiMouse } from "../../bridge/input-adapter.ts";
 import type { AppState, Skin, SkinActions, SkinRenderContext } from "../../state/types.ts";
 import {
+  type AutocompleteDropdownHits,
   type DialogModalHits,
   type OverlayHit,
   type PiExeHits,
+  renderAutocompleteDropdown,
   renderDefragOverlay,
   renderDialogModal,
   renderExtensionOverlays,
@@ -91,6 +93,7 @@ export function createWin95Skin(): Skin {
   let taskbarHits: TaskbarHits | null = null;
   let startMenuHits: StartMenuHits | null = null;
   let piHits: PiExeHits | null = null;
+  let autocompleteHits: AutocompleteDropdownHits | null = null;
   let voiceHits: VoiceExeHits | null = null;
   let clippyHits: ClippyHits | null = null;
   let dialogHits: DialogModalHits | null = null;
@@ -370,6 +373,19 @@ export function createWin95Skin(): Skin {
       }
     }
 
+    // 5b. Autocomplete dropdown clicks
+    if (autocompleteHits) {
+      for (const row of autocompleteHits.rows) {
+        if (pointInRect(x, y, row.rect)) {
+          actions.selectAutocomplete?.(row.index);
+          return true;
+        }
+      }
+      if (pointInRect(x, y, autocompleteHits.boxRect)) {
+        return true;
+      }
+    }
+
     // 6. Start Menu clicks
     if (startMenuOpen && startMenuHits) {
       for (const item of startMenuHits.items) {
@@ -617,6 +633,20 @@ export function createWin95Skin(): Skin {
       }
       renderPaletteModal(frame, desktopRect, state, paletteQuery, paletteIndex);
 
+      // 8b. Slash-command autocomplete dropdown above PI.EXE composer
+      const activePiHits = piHits as PiExeHits | null;
+      autocompleteHits =
+        activePiHits &&
+        state.autocomplete.open &&
+        activeWin?.id === "pi" &&
+        !state.palette.open &&
+        !state.dialog &&
+        state.overlays.length === 0 &&
+        !state.live.active &&
+        !state.customEditor
+          ? renderAutocompleteDropdown(frame, activePiHits.composerRect, desktopRect, state)
+          : null;
+
       // 9. Floating animated Clippy + pale-yellow speech bubble (always visible above windows)
       clippyHits = clippy.render(frame, desktopRect, state);
 
@@ -686,11 +716,11 @@ export function createWin95Skin(): Skin {
           actions.closePalette();
           return true;
         }
-        if (key.name === "up") {
+        if (key.name === "up" || (key.ctrl && key.base === "p")) {
           paletteIndex = Math.max(0, paletteIndex - 1);
           return true;
         }
-        if (key.name === "down") {
+        if (key.name === "down" || (key.ctrl && key.base === "n")) {
           paletteIndex = Math.min(Math.max(0, filtered.length - 1), paletteIndex + 1);
           return true;
         }
