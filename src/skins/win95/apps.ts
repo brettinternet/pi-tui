@@ -63,6 +63,7 @@ const PI_MENU_LABELS = ["File", "Edit", "View", "Tools", "Skin", "Help"] as cons
 
 const WIN95_MARKDOWN_THEME: Theme = {
   ...defaultTheme,
+  border: { fg: WIN95.shadow, bg: WIN95.windowBg },
   primary: { fg: WIN95.userHeading, bg: WIN95.windowBg, bold: true },
   heading: { fg: WIN95.userHeading, bg: WIN95.windowBg, bold: true },
   muted: { fg: WIN95.textMuted, bg: WIN95.windowBg },
@@ -90,7 +91,14 @@ function buildTranscriptLines(
   width: number,
   toolsExpanded: boolean,
 ): Line[] {
-  const md = createMarkdown(frame.styles, WIN95_MARKDOWN_THEME);
+  const win95Styles = Object.create(frame.styles) as Frame["styles"];
+  win95Styles.style = (input) =>
+    frame.styles.style({
+      ...input,
+      fg: input.fg ?? WIN95.windowText,
+      bg: input.bg ?? WIN95.windowBg,
+    });
+  const md = createMarkdown(win95Styles, WIN95_MARKDOWN_THEME);
   const lines: Line[] = [];
 
   const plain = frame.styles.style({ fg: WIN95.windowText, bg: WIN95.windowBg });
@@ -146,7 +154,7 @@ function buildTranscriptLines(
         if (item.text.length > 0) {
           const mdLines = md.lines(item.text, innerW);
           for (const ml of mdLines) {
-            lines.push(ml);
+            lines.push(ml.map((span) => (span.style === 0 ? { ...span, style: plain } : span)));
           }
         }
         lines.push([]);

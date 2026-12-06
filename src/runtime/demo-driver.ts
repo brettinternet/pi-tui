@@ -255,7 +255,7 @@ export function createDemoDriver(options: DemoDriverOptions): DemoDriver {
   const triggerConfirm = async (): Promise<boolean> => {
     const approved = await ui.confirm(
       "Apply production schema migration?",
-      "It looks like you are trying to run 3 database migrations on prod-db. Approve execution?",
+      "Run 3 database migrations on prod-db?",
     );
     store.pushToast(
       approved ? "Migration approved — executing…" : "Migration cancelled by user",

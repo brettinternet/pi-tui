@@ -77,6 +77,7 @@ export function createWin95Skin(): Skin {
 
   // Transition trackers
   let prevLiveActive = false;
+  let voiceAutoOpened = false;
   let prevErrorAt: number | undefined;
   let prevRetryActive = false;
   let bsodUntilTime = 0;
@@ -513,9 +514,16 @@ export function createWin95Skin(): Skin {
       const { frame, state } = ctx;
       lastFrameTime = frame.time;
 
-      // Auto-open Voice.exe when pi-live becomes active
+      // Auto-open Voice.exe when pi-live becomes active, and restore PI.EXE when it stops
       if (state.live.active && !prevLiveActive) {
+        voiceAutoOpened = !wm.getOpenWindows().some((w) => w.id === "voice");
         wm.focusWindow("voice", true);
+      } else if (!state.live.active && prevLiveActive) {
+        if (voiceAutoOpened) {
+          wm.closeWindow("voice");
+          voiceAutoOpened = false;
+        }
+        wm.focusWindow("pi", false);
       }
       prevLiveActive = state.live.active;
 
