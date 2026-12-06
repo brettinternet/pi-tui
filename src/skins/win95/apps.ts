@@ -1094,10 +1094,18 @@ export function renderExtensionOverlays(
 /**
  * Render the Command Palette as a classic Win95 "Run..." dialog.
  */
-export function renderPaletteModal(frame: Frame, desktop: Rect, state: Readonly<AppState>): void {
+export function renderPaletteModal(
+  frame: Frame,
+  desktop: Rect,
+  state: Readonly<AppState>,
+  overrideQuery?: string,
+  overrideIndex?: number,
+): void {
   if (!state.palette.open) {
     return;
   }
+  const query = overrideQuery ?? state.palette.query;
+  const selectedIdx = overrideIndex ?? state.palette.selectedIndex;
   const w = Math.min(54, Math.max(30, desktop.columns - 6));
   const h = Math.min(14, Math.max(8, desktop.rows - 4));
   const rect = center(desktop, w, h);
@@ -1117,14 +1125,14 @@ export function renderPaletteModal(frame: Frame, desktop: Rect, state: Readonly<
     frame,
     queryRect.x + 1,
     queryRect.y,
-    truncate(state.palette.query || "Type a command...", queryRect.columns - 2),
+    truncate(query || "Type a command...", queryRect.columns - 2),
     {
-      fg: state.palette.query ? WIN95.windowText : WIN95.textMuted,
+      fg: query ? WIN95.windowText : WIN95.textMuted,
       bg: WIN95.windowBg,
     },
   );
 
-  const queryLower = state.palette.query.toLowerCase();
+  const queryLower = query.toLowerCase();
   const filtered = state.palette.items.filter(
     (item) =>
       queryLower.length === 0 ||
@@ -1134,12 +1142,13 @@ export function renderPaletteModal(frame: Frame, desktop: Rect, state: Readonly<
 
   const listY = rect.y + 5;
   const listH = Math.max(1, rect.y + rect.rows - 1 - listY);
+  const clampedSelected = Math.min(Math.max(0, selectedIdx), Math.max(0, filtered.length - 1));
   for (let i = 0; i < Math.min(listH, filtered.length); i++) {
     const item = filtered[i];
     if (!item) {
       continue;
     }
-    const selected = i === state.palette.selectedIndex;
+    const selected = i === clampedSelected;
     const rowRect: Rect = { x: rect.x + 2, y: listY + i, columns: w - 4, rows: 1 };
     paint(frame, rowRect, {
       fg: selected ? WIN95.selectionFg : WIN95.text,

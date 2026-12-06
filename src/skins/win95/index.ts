@@ -67,6 +67,9 @@ export function createWin95Skin(): Skin {
 
   let startMenuOpen = false;
   let startMenuIndex = 0;
+  let paletteWasOpen = false;
+  let paletteQuery = "";
+  let paletteIndex = 0;
   let screensaverEnabled = false;
   let selectedDesktopIcon: DesktopIconId | null = null;
   let lastIconClick: { id: DesktopIconId; at: number } | null = null;
@@ -597,7 +600,14 @@ export function createWin95Skin(): Skin {
       // 8. Bridged Pi extension overlays & native dialog modals & command palette
       overlayHits = renderExtensionOverlays(frame, desktopRect, state);
       dialogHits = state.dialog ? renderDialogModal(frame, desktopRect, state.dialog) : null;
-      renderPaletteModal(frame, desktopRect, state);
+      if (state.palette.open && !paletteWasOpen) {
+        paletteWasOpen = true;
+        paletteQuery = state.palette.query;
+        paletteIndex = state.palette.selectedIndex;
+      } else if (!state.palette.open) {
+        paletteWasOpen = false;
+      }
+      renderPaletteModal(frame, desktopRect, state, paletteQuery, paletteIndex);
 
       // 9. Floating animated Clippy + pale-yellow speech bubble (always visible above windows)
       clippyHits = clippy.render(frame, desktopRect, state);
@@ -647,6 +657,54 @@ export function createWin95Skin(): Skin {
       if (key.ctrl && key.base === "k") {
         startMenuOpen = false;
         actions.openPalette();
+        return true;
+      }
+
+      // 0. Command Palette ("Run Command...") keyboard navigation
+      if (state.palette.open) {
+        if (!paletteWasOpen) {
+          paletteWasOpen = true;
+          paletteQuery = state.palette.query;
+          paletteIndex = state.palette.selectedIndex;
+        }
+        const queryLower = paletteQuery.toLowerCase();
+        const filtered = state.palette.items.filter(
+          (item) =>
+            queryLower.length === 0 ||
+            item.label.toLowerCase().includes(queryLower) ||
+            (item.description?.toLowerCase().includes(queryLower) ?? false),
+        );
+        if (key.name === "escape") {
+          actions.closePalette();
+          return true;
+        }
+        if (key.name === "up") {
+          paletteIndex = Math.max(0, paletteIndex - 1);
+          return true;
+        }
+        if (key.name === "down") {
+          paletteIndex = Math.min(Math.max(0, filtered.length - 1), paletteIndex + 1);
+          return true;
+        }
+        if (key.name === "enter") {
+          const item = filtered[Math.min(paletteIndex, Math.max(0, filtered.length - 1))];
+          actions.closePalette();
+          item?.action();
+          return true;
+        }
+        if (key.name === "backspace") {
+          paletteQuery = paletteQuery.slice(0, -1);
+          paletteIndex = 0;
+          return true;
+        }
+        if (key.name === "char" && !key.ctrl && !key.alt) {
+          const ch = key.text.length > 0 ? key.text : key.base === "space" ? " " : "";
+          if (ch.length > 0) {
+            paletteQuery += ch;
+            paletteIndex = 0;
+            return true;
+          }
+        }
         return true;
       }
 

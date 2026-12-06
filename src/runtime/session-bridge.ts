@@ -35,6 +35,7 @@ import { blitAnsiLines } from "../bridge/ansi-blit.ts";
 import { tuiKeyToRawInput } from "../bridge/input-adapter.ts";
 import { attachLiveTelemetryBridge } from "../bridge/live-parser.ts";
 import { ShimTUI } from "../bridge/shim-tui.ts";
+import { createSkinRegistry, SkinManager } from "../skins/registry.ts";
 import { type AppStore, createAppStore } from "../state/store.ts";
 import type {
   AppState,
@@ -45,6 +46,7 @@ import type {
   SkinActions,
   SkinId,
 } from "../state/types.ts";
+import { createDemoDriver, type DemoDriver } from "./demo-driver.ts";
 import {
   createExtensionUIContext,
   type ManagedExtensionUIContext,
@@ -57,6 +59,10 @@ export interface PiRuntimeBridgeOptions {
   agentDir?: string;
   skin?: SkinId;
   demo?: boolean;
+  /** Auto-start initial demo choreography when `demo: true` (default: true). */
+  demoAutoStart?: boolean;
+  /** Timer speed scale for demo mode (1 = real-time, smaller = faster for tests). */
+  demoTimingScale?: number;
   continueSession?: boolean;
   resume?: string | true;
   model?: string;
@@ -77,6 +83,8 @@ export interface PiRuntimeBridge {
   readonly tui: ShimTUI;
   readonly ui: ManagedExtensionUIContext;
   readonly actions: SkinActions;
+  readonly skinManager: SkinManager;
+  readonly demo: DemoDriver | null;
   readonly runtime: AgentSessionRuntime | null;
   readonly session: AgentSession | null;
   readonly eventBus: EventBusController;
@@ -372,15 +380,21 @@ export async function createPiRuntimeBridge(
     },
   });
 
-  const resolveSkin = (id: SkinId): Skin => {
-    if (options.resolveSkin) {
-      return options.resolveSkin(id);
-    }
-    return createFallbackSkin(id);
-  };
+  const skinManager = new SkinManager({
+    initialSkin: initialSkinId,
+    registry: createSkinRegistry(),
+    resolveSkin: options.resolveSkin,
+    initialState: store.getState(),
+  });
 
-  let activeSkin: Skin = resolveSkin(initialSkinId);
-  activeSkin.onActivate?.(store.getState());
+  const demoDriver: DemoDriver | null = demoMode
+    ? createDemoDriver({
+        store,
+        ui,
+        autoStart: options.demoAutoStart ?? true,
+        timingScale: options.demoTimingScale ?? 1,
+      })
+    : null;
 
   const mountSelectorOverlay = (
     component: Component & { dispose?(): void },
@@ -941,6 +955,26 @@ export async function createPiRuntimeBridge(
         action: () => actions.switchSkin(store.getState().skin === "modern" ? "win95" : "modern"),
       },
       {
+        id: "cmd-live",
+        label: "Toggle Live Voice (pi-live)",
+        category: "Voice",
+        shortcut: "Ctrl+L",
+        action: () => {
+          if (store.getState().live.active) {
+            actions.stopLive?.();
+          } else {
+            actions.startLive?.();
+          }
+        },
+      },
+      {
+        id: "cmd-clippy",
+        label: "Toggle Clippy",
+        category: "View",
+        shortcut: "/clippy",
+        action: () => actions.toggleClippy?.(),
+      },
+      {
         id: "cmd-model",
         label: "Select Model",
         category: "Session",
@@ -969,18 +1003,18 @@ export async function createPiRuntimeBridge(
         action: () => openTreeSelector(),
       },
       {
-        id: "cmd-settings",
-        label: "Settings",
-        category: "Config",
-        shortcut: "/settings",
-        action: () => openSettingsSelector(),
-      },
-      {
         id: "cmd-compact",
         label: "Compact Context",
         category: "Session",
         shortcut: "/compact",
         action: () => actions.executeCommand("/compact"),
+      },
+      {
+        id: "cmd-settings",
+        label: "Settings",
+        category: "Config",
+        shortcut: "/settings",
+        action: () => openSettingsSelector(),
       },
       {
         id: "cmd-new",
@@ -993,15 +1027,8 @@ export async function createPiRuntimeBridge(
         id: "cmd-drawer",
         label: "Toggle Inspector Drawer",
         category: "View",
-        shortcut: "/drawer",
+        shortcut: "Alt+I",
         action: () => actions.toggleDrawer(),
-      },
-      {
-        id: "cmd-clippy",
-        label: "Toggle Clippy",
-        category: "View",
-        shortcut: "/clippy",
-        action: () => actions.toggleClippy?.(),
       },
       {
         id: "cmd-tools",
@@ -1011,13 +1038,47 @@ export async function createPiRuntimeBridge(
         action: () => actions.toggleToolsExpanded(),
       },
       {
-        id: "cmd-quit",
-        label: "Quit pi-tui",
+        id: "cmd-help",
+        label: "Help & Shortcuts",
         category: "App",
-        shortcut: "/quit",
-        action: () => actions.quit(),
+        shortcut: "/help",
+        action: () => actions.executeCommand("/help"),
       },
     ];
+
+    if (demoDriver) {
+      items.push(
+        {
+          id: "demo-confirm",
+          label: "Demo: Confirmation Dialog + Clippy",
+          category: "Demo",
+          shortcut: "/confirm",
+          action: () => actions.executeCommand("/confirm"),
+        },
+        {
+          id: "demo-error",
+          label: "Demo: Error Shake + Retry Toast",
+          category: "Demo",
+          shortcut: "/error",
+          action: () => actions.executeCommand("/error"),
+        },
+        {
+          id: "demo-tour",
+          label: "Demo: Replay Showcase Tour",
+          category: "Demo",
+          shortcut: "/demo tour",
+          action: () => actions.executeCommand("/demo tour"),
+        },
+      );
+    }
+
+    items.push({
+      id: "cmd-quit",
+      label: "Quit pi-tui",
+      category: "App",
+      shortcut: "/quit",
+      action: () => actions.quit(),
+    });
 
     if (currentSession) {
       const extCommands = currentSession.extensionRunner.getRegisteredCommands?.() ?? [];
@@ -1039,6 +1100,10 @@ export async function createPiRuntimeBridge(
     const trimmed = rawCommand.trim();
     if (!trimmed.startsWith("/")) {
       actions.submitPrompt(trimmed);
+      return;
+    }
+
+    if (demoDriver?.handleCommand(trimmed)) {
       return;
     }
 
@@ -1169,9 +1234,11 @@ export async function createPiRuntimeBridge(
       case "help": {
         store.addSystemMessage(
           [
-            "Built-in commands: /skin [modern|win95], /clippy, /drawer [session|tools|context|diff],",
+            "Commands: /skin [modern|win95], /live, /clippy, /drawer [session|tools|context|diff],",
             "/palette, /model, /thinking, /theme, /resume, /tree, /settings, /compact, /new, /fork,",
-            "/login, /help, /quit, !bash. Shortcuts: Ctrl+K/Ctrl+P palette, Alt+S skin, Ctrl+O tools, Esc abort.",
+            "/login, /help, /quit, !bash.",
+            ...(demoDriver ? ["Demo: /confirm, /error, /demo tour."] : []),
+            "Shortcuts: Ctrl+K/Ctrl+P palette, Alt+S skin, Ctrl+L live voice, Ctrl+O tools, Esc abort.",
           ].join(" "),
           "info",
         );
@@ -1268,6 +1335,11 @@ export async function createPiRuntimeBridge(
         return;
       }
 
+      if (demoDriver) {
+        demoDriver.handlePrompt(trimmed);
+        return;
+      }
+
       store.addUserMessage(trimmed);
       if (!currentSession) {
         return;
@@ -1281,6 +1353,9 @@ export async function createPiRuntimeBridge(
     },
 
     abort() {
+      if (demoDriver) {
+        demoDriver.abort();
+      }
       if (currentSession) {
         if (currentSession.isBashRunning) {
           currentSession.abortBash();
@@ -1303,12 +1378,9 @@ export async function createPiRuntimeBridge(
       if (store.getState().skin === skinId) {
         return;
       }
-      activeSkin.onDeactivate?.();
-      activeSkin.dispose?.();
       store.setSkin(skinId);
-      activeSkin = resolveSkin(skinId);
-      activeSkin.onActivate?.(store.getState());
-      store.pushToast(`Switched skin to ${activeSkin.name}`, "info", 2200);
+      const nextSkin = skinManager.switchTo(skinId, store.getState());
+      store.pushToast(`Switched skin to ${nextSkin.name}`, "info", 2200);
       requestRender();
     },
 
@@ -1360,6 +1432,10 @@ export async function createPiRuntimeBridge(
     },
 
     stopLive() {
+      if (demoDriver) {
+        demoDriver.stopLive();
+        return;
+      }
       if (store.getState().live.active) {
         if (!triggerExtensionShortcut("\x0c")) {
           store.updateLiveState({ active: false });
@@ -1368,6 +1444,10 @@ export async function createPiRuntimeBridge(
     },
 
     startLive() {
+      if (demoDriver) {
+        demoDriver.startLive();
+        return;
+      }
       if (!triggerExtensionShortcut("\x0c")) {
         actions.executeCommand("/live");
       }
@@ -1477,7 +1557,7 @@ export async function createPiRuntimeBridge(
 
     // 1. Active dialog takes priority
     if (state.dialog) {
-      return activeSkin.handleKey(key, state, actions) || handleDialogKey(key, state);
+      return skinManager.handleKey(key, state, actions) || handleDialogKey(key, state);
     }
 
     // 2. Active capturing overlay receives raw VT input directly
@@ -1522,13 +1602,17 @@ export async function createPiRuntimeBridge(
         return true;
       }
       if (base === "l") {
+        if (demoDriver) {
+          demoDriver.toggleLive();
+          return true;
+        }
         if (rawInput && triggerExtensionShortcut(rawInput)) {
           return true;
         }
         if (state.live.active) {
           actions.stopLive?.();
         } else {
-          openModelSelector();
+          actions.startLive?.();
         }
         return true;
       }
@@ -1568,7 +1652,7 @@ export async function createPiRuntimeBridge(
     }
 
     // 6. Delegate to active skin
-    if (activeSkin.handleKey(key, state, actions)) {
+    if (skinManager.handleKey(key, state, actions)) {
       return true;
     }
 
@@ -1708,17 +1792,8 @@ export async function createPiRuntimeBridge(
     if (options.initialPrompt && options.initialPrompt.trim().length > 0) {
       actions.submitPrompt(options.initialPrompt);
     }
-  } else if (demoMode) {
-    store.setSessionInfo({
-      modelId: "demo/pi-tui",
-      provider: "demo",
-      thinkingLevel: "medium",
-      title: "pi-tui (demo)",
-    });
-    store.addSystemMessage(
-      "Demo mode active. Try /skin win95, /skin modern, /palette, /drawer, /clippy, or /help.",
-      "info",
-    );
+  } else if (demoMode && options.initialPrompt && options.initialPrompt.trim().length > 0) {
+    actions.submitPrompt(options.initialPrompt);
   }
 
   return {
@@ -1726,6 +1801,8 @@ export async function createPiRuntimeBridge(
     tui,
     ui,
     actions,
+    skinManager,
+    demo: demoDriver,
     get runtime() {
       return runtime;
     },
@@ -1735,7 +1812,7 @@ export async function createPiRuntimeBridge(
     eventBus,
 
     getActiveSkin() {
-      return activeSkin;
+      return skinManager.getActiveSkin();
     },
 
     render(frame: Frame) {
@@ -1743,7 +1820,7 @@ export async function createPiRuntimeBridge(
         tui.resize(frame.rect.columns, frame.rect.rows);
       }
       store.pruneToasts();
-      activeSkin.render({
+      skinManager.render({
         frame,
         state: store.getState(),
         actions,
@@ -1754,11 +1831,11 @@ export async function createPiRuntimeBridge(
     handleSessionEvent,
 
     async dispose() {
+      demoDriver?.dispose();
       unsubSessionEvents?.();
       unsubSessionEvents = null;
       unsubLiveBridge();
-      activeSkin.onDeactivate?.();
-      activeSkin.dispose?.();
+      skinManager.dispose();
       ui.dispose();
       if (runtime) {
         await runtime.dispose();

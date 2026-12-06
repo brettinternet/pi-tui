@@ -229,7 +229,7 @@ export async function runPiTui(options: RunPiTuiOptions = {}): Promise<number> {
 
   app = runApp({
     mouse: true,
-    fps: options.fps ?? 60,
+    ...(options.fps !== undefined ? { fps: options.fps } : {}),
     view(frame) {
       bridge.render(frame);
     },
