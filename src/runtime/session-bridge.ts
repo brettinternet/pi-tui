@@ -1582,10 +1582,19 @@ export async function createPiRuntimeBridge(
     },
 
     toggleLiveMute() {
-      const live = store.getState().live;
-      if (live.active) {
-        store.updateLiveState({ muted: !live.muted, phase: !live.muted ? "muted" : "listening" });
+      const state = store.getState();
+      if (!state.live.active) {
+        return;
       }
+      if (!demoDriver && state.customEditor) {
+        tui.dispatchInput(" ");
+        ui.syncCustomEditorTelemetry();
+        return;
+      }
+      store.updateLiveState({
+        muted: !state.live.muted,
+        phase: !state.live.muted ? "muted" : "listening",
+      });
     },
 
     stopLive() {

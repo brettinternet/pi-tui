@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/brettinternet/pitui/actions/workflows/ci.yaml/badge.svg)](https://github.com/brettinternet/pitui/actions/workflows/ci.yaml)
 
-Animated terminal UI for [Pi](https://github.com/earendil-works/pi) built with [`tui`](https://github.com/vercel-labs/tui). Full Pi CLI, extension, tool, MCP, skill, and `pi-live` voice support with zero-CPU idle rendering.
+Animated terminal UI for [Pi](https://github.com/earendil-works/pi) built with [`tui`](https://github.com/vercel-labs/tui). Full Pi CLI, extension, tool, MCP, skill, and [`pi-live-codex`](https://www.npmjs.com/package/pi-live-codex) voice support with zero-CPU idle rendering.
 
 ### Modern (`--skin modern`)
 
@@ -16,25 +16,26 @@ Animated terminal UI for [Pi](https://github.com/earendil-works/pi) built with [
 
 ```sh
 mise use -g github:brettinternet/pitui
+pitui install npm:pi-live-codex               # Optional: live voice (github.com/brettinternet/pi-extensions)
 
 pitui                                         # Modern skin (default)
 pitui --skin win95 --model anthropic/opus-5.5 # Pi 95 skin + forwarded Pi flags
 pitui --demo                                  # Interactive offline showcase
 ```
 
-Every standard Pi flag, subcommand (`auth`, `list`, `install`, …), slash command, and extension works unchanged. Switch skins live anytime with `Alt+S` or `/skin`.
+Every standard Pi flag, subcommand (`auth`, `list`, `install`, …), slash command, and extension works unchanged. Switch skins live anytime with `Alt+S` or `/skin`. Live voice requires [`pi-live-codex`](https://www.npmjs.com/package/pi-live-codex) from [brettinternet/pi-extensions](https://github.com/brettinternet/pi-extensions) (`--demo` simulates it offline).
 
 ## Controls
 
-| Key / Command                 | Action                                         |
-| ----------------------------- | ---------------------------------------------- |
-| `Alt+S` / `/skin`             | Hot-swap `modern` ↔ `win95`                    |
-| `Ctrl+K` / `Ctrl+P`           | Command palette                                |
-| `Ctrl+L` / `/live`            | Toggle `pi-live` voice (`Space` to mute)       |
-| `Ctrl+O`                      | Expand / collapse tool accordions              |
-| `Ctrl+B` / `Alt+I`            | Inspector drawer (Modern)                      |
-| `Alt+Tab` / `F10` / `/clippy` | Cycle windows / Start menu / Clippy (Pi 95)    |
-| `Esc` / `Ctrl+C`              | Close overlay, stop voice, abort turn, or quit |
+| Key / Command                 | Action                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------- |
+| `Alt+S` / `/skin`             | Hot-swap `modern` ↔ `win95`                                                                   |
+| `Ctrl+K` / `Ctrl+P`           | Command palette                                                                               |
+| `Ctrl+L` / `/live`            | Toggle [`pi-live-codex`](https://www.npmjs.com/package/pi-live-codex) voice (`Space` to mute) |
+| `Ctrl+O`                      | Expand / collapse tool accordions                                                             |
+| `Ctrl+B` / `Alt+I`            | Inspector drawer (Modern)                                                                     |
+| `Alt+Tab` / `F10` / `/clippy` | Cycle windows / Start menu / Clippy (Pi 95)                                                   |
+| `Esc` / `Ctrl+C`              | Close overlay, stop voice, abort turn, or quit                                                |
 
 ## Development
 
