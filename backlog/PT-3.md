@@ -1,13 +1,13 @@
 ---
 id: PT-3
 title: Modern Kinetic Craft animated skin
-status: todo
+status: done
 type: feature
 priority: high
 labels: [skin-modern]
 blocked_by: [PT-1]
 created: 2026-12-06T08:09:43Z
-updated: 2026-12-06T08:09:43Z
+updated: 2026-12-06T08:32:54Z
 ---
 
 Build the Modern 'Kinetic Craft' skin under src/skins/modern/ (Linear x Raycast x Teenage Engineering aesthetic: quiet luxury, spring physics, fluid clarity, 0% CPU at rest):
@@ -20,7 +20,11 @@ Build the Modern 'Kinetic Craft' skin under src/skins/modern/ (Linear x Raycast 
 
 ## Acceptance criteria
 
-- [ ] Modern skin renders welcome state, streaming markdown with token bloom, spring-accordion tool cards, 1-row Bayer-dithered shader ribbon, rolling telemetry footer, and spring slide-in toasts
-- [ ] Modern skin supports spring-sliding inspector drawer, gliding command palette, mouse hover/click/wheel interaction, and bridged pi-tui overlays/dialogs
-- [ ] Modern skin morphs composer into dual-channel braille/shader voice wave when pi-live is active and drops to 0% CPU (no frame.animate) when idle
-- [ ] createTestApp frame-stepping tests verify spring animations, ribbon states, voice mode, and layout across narrow and wide terminals; task ci passes
+- [x] Modern skin renders welcome state, streaming markdown with token bloom, spring-accordion tool cards, 1-row Bayer-dithered shader ribbon, rolling telemetry footer, and spring slide-in toasts
+  Evidence: Implemented welcome canvas, streaming markdown with 16-step token bloom, breathing cursor, spring-accordion tool cards, 1-row Bayer-dithered aurora ribbon, rolling odometer footer, and spring slide-in toasts in src/skins/modern/
+- [x] Modern skin supports spring-sliding inspector drawer, gliding command palette, mouse hover/click/wheel interaction, and bridged pi-tui overlays/dialogs
+  Evidence: Implemented spring-sliding inspector drawer (Session/Tools/Context/Diff), gliding command palette with drawMatches, mouse click/hover/wheel handling, and bridged pi-tui overlays/dialogs/widgets in src/skins/modern/chrome.ts & index.ts
+- [x] Modern skin morphs composer into dual-channel braille/shader voice wave when pi-live is active and drops to 0% CPU (no frame.animate) when idle
+  Evidence: Implemented dual-channel braille+shader voice surface in src/skins/modern/voice.ts with spring composer morph, mute damping, live captions, and verified frame.animating === false at idle rest
+- [x] createTestApp frame-stepping tests verify spring animations, ribbon states, voice mode, and layout across narrow and wide terminals; task ci passes
+  Evidence: Added 9 createTestApp frame-stepping tests in test/skin-modern.test.ts covering welcome/rest, bloom/Copy, tool accordions, ribbon phases, voice mode, drawer, palette, toasts/overlays/dialogs, and 80x24 + 140x42 layouts; task ci passed (28/28 tests)
