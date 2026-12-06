@@ -1,0 +1,28 @@
+# Env vars
+.env
+.env.local
+.env.*.local
+
+# Tools
+/Taskfile.yaml
+/Taskfile.yml
+/.task/
+mise.local.toml
+mise.*.local.toml
+
+# Git worktrees
+/.worktrees/
+
+# AI
+.claude/settings.local.json
+.opencode/
+CLAUDE.local.md
+GEMINI.local.md
+AGENTS.local.md
+
+# Build & Dependencies
+dist/
+node_modules/
+
+# System
+.DS_Store

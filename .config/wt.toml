@@ -1,0 +1,6 @@
+# Ordered, blocking setup: separate [[pre-start]] blocks run sequentially.
+[[pre-start]]
+tools = "mise trust && mise install"
+
+[[pre-start]]
+deps = "mise exec bun -- bun install --frozen-lockfile || mise exec bun -- bun install"

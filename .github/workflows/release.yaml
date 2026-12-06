@@ -1,0 +1,104 @@
+---
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: darwin_arm64
+            bun_target: bun-darwin-arm64
+            os: macos-15
+          - target: darwin_amd64
+            bun_target: bun-darwin-x64
+            os: macos-15
+          - target: linux_amd64
+            bun_target: bun-linux-x64
+            os: ubuntu-latest
+          - target: linux_arm64
+            bun_target: bun-linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        with:
+          install_args: bun task
+
+      - name: Install dependencies
+        run: mise exec bun -- bun install --frozen-lockfile
+
+      - name: Build release archive
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+          RELEASE_TARGET: ${{ matrix.target }}
+          BUN_TARGET: ${{ matrix.bun_target }}
+        run: mise exec bun -- bun run scripts/release.ts build --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --bun-target "$BUN_TARGET"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/release/*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        with:
+          install_args: git-cliff
+
+      - name: Download release archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist/release
+          merge-multiple: true
+
+      - name: Generate checksums and release notes
+        run: |
+          (cd dist/release && sha256sum pi-tui_*.tar.gz > checksums.txt)
+          mise exec git-cliff -- git-cliff --current --strip header --output dist/release/notes.md
+
+      - name: Create GitHub Release
+        run: |
+          flags=()
+          case "$RELEASE_TAG" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$RELEASE_TAG" "${flags[@]}" \
+            --verify-tag \
+            --title "$RELEASE_TAG" \
+            --notes-file dist/release/notes.md \
+            dist/release/pi-tui_*.tar.gz \
+            dist/release/checksums.txt

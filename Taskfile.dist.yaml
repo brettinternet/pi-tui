@@ -1,0 +1,109 @@
+---
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: "3"
+
+tasks:
+  default:
+    silent: true
+    cmd: task -l
+
+  init:
+    desc: Install pinned tools, dependencies, and Git hooks
+    aliases: [setup]
+    cmds:
+      - mise trust
+      - mise install
+      - mise exec bun -- bun install
+      - mise exec lefthook -- lefthook install
+
+  run:
+    desc: Launch pi-tui (pass extra args after --, e.g. task run -- --skin win95)
+    interactive: true
+    cmd: mise exec bun -- bun run src/cli.ts {{.CLI_ARGS}}
+
+  run:modern:
+    desc: Launch pi-tui with the Modern Kinetic Craft skin
+    interactive: true
+    cmd: mise exec bun -- bun run src/cli.ts --skin modern {{.CLI_ARGS}}
+
+  run:win95:
+    desc: Launch pi-tui with the Retro Pi 95 + Clippy skin
+    interactive: true
+    cmd: mise exec bun -- bun run src/cli.ts --skin win95 {{.CLI_ARGS}}
+
+  demo:
+    desc: Launch interactive showcase demo (no API keys required)
+    interactive: true
+    cmd: mise exec bun -- bun run src/cli.ts --demo {{.CLI_ARGS}}
+
+  demo:modern:
+    desc: Launch interactive Modern Kinetic Craft showcase demo
+    interactive: true
+    cmd: mise exec bun -- bun run src/cli.ts --demo --skin modern {{.CLI_ARGS}}
+
+  demo:win95:
+    desc: Launch interactive Retro Pi 95 + Clippy showcase demo
+    interactive: true
+    cmd: mise exec bun -- bun run src/cli.ts --demo --skin win95 {{.CLI_ARGS}}
+
+  build:
+    desc: Compile a standalone native pi-tui binary into dist/ for the current platform
+    cmd: mise exec bun -- bun run scripts/release.ts build-local
+
+  release:build:
+    desc: Build release archive and checksums for VERSION and optional TARGET
+    cmd: mise exec bun -- bun run scripts/release.ts build {{.CLI_ARGS}}
+
+  check:staged:
+    desc: Run fast pre-commit checks scoped to staged files
+    aliases: [check-staged]
+    cmd: mise exec lefthook -- lefthook run pre-commit
+
+  check:lint:
+    desc: Lint and format-check TypeScript/JSON (Biome) and shell scripts (ShellCheck)
+    cmds:
+      - mise exec biome -- biome check
+      - mise exec shellcheck -- shellcheck scripts/*.sh scripts/check-commit-message
+
+  check:type:
+    desc: Run TypeScript typechecking
+    cmd: mise exec bun -- bunx tsc --noEmit
+
+  check:format:
+    desc: Check YAML and Markdown formatting with Prettier
+    cmd: mise exec prettier -- prettier --check .
+
+  check:
+    desc: Run all static checks (lint, types, formatting)
+    cmds:
+      - task: check:lint
+      - task: check:type
+      - task: check:format
+
+  fix:
+    desc: Auto-format and apply safe lint fixes across the project
+    cmds:
+      - mise exec biome -- biome check --write
+      - mise exec prettier -- prettier --write .
+
+  security:
+    desc: Scan Git history for leaked secrets
+    cmd: mise exec betterleaks -- betterleaks git --redact --verbose --no-banner
+
+  test:
+    desc: Run unit and frame-stepping TUI tests
+    cmd: mise exec bun -- bun test
+
+  smoke:
+    desc: Verify CLI help and version metadata
+    cmds:
+      - mise exec bun -- bun run src/cli.ts --version
+      - mise exec bun -- bun run src/cli.ts --help
+
+  ci:
+    desc: Full local and CI gate (security, static checks, tests, smoke)
+    cmds:
+      - task: security
+      - task: check
+      - task: test
+      - task: smoke
