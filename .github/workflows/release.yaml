@@ -30,7 +30,7 @@ jobs:
             os: ubuntu-latest
           - target: linux_arm64
             bun_target: bun-linux-arm64
-            os: ubuntu-24.04-arm
+            os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -89,7 +89,10 @@ jobs:
 
       - name: Generate checksums and release notes
         run: |
-          (cd dist/release && sha256sum pi-tui_*.tar.gz > checksums.txt)
+          for target in darwin_arm64 darwin_amd64 linux_amd64 linux_arm64; do
+            test -f "dist/release/pi-tui_${target}.tar.gz"
+          done
+          (cd dist/release && sha256sum pi-tui_*.tar.gz > checksums.txt && sha256sum -c checksums.txt)
           mise exec git-cliff -- git-cliff --current --strip header --output dist/release/notes.md
 
       - name: Create GitHub Release
